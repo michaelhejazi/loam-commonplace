@@ -1,0 +1,113 @@
+# Commonplace
+
+<!-- loam:hero -->
+**Listen to your book library on walks, mark sentences from the lock screen, and collect spoken notes in one vault note per book.**
+<!-- /loam:hero -->
+
+An independent book-reading and walking-audio app for [Loam](https://github.com/loamhq/loam) (plugin id `reading`). Point it at any folder of `.epub` or `.pdf` files in your vault, listen with natural on-demand narration using your own API key, tap from your phone or earbuds to mark the exact sentence you just heard, record anchored spoken notes, and keep everything together in a single readable Markdown note beside each book.
+
+<!-- loam:gallery -->
+![Browse your EPUB and PDF library with status filters and reading progress](assets/shots/commonplace-library-light.webp)
+*Browse your EPUB and PDF shelf in any vault folder you choose — book files are never modified.*
+
+![Listen and mark sentences from the reader view with a live table of contents](assets/shots/commonplace-sheet-light.webp)
+*Clean reader and walking player with cached table of contents, speed and voice controls, Mark, and Note.*
+
+![Commonplace library in dark mode](assets/shots/commonplace-library-dark.webp)
+*Warm dark palette designed for evening reading and early morning walks.*
+<!-- /loam:gallery -->
+
+## Who it is for
+
+Readers who already keep `.epub` and `.pdf` files in their vault and want to turn walks and commutes into active reading — without locking highlights inside a proprietary app or splitting audio notes away from text notes.
+
+## What you can do
+
+- **Use any vault folder.** Defaults to `Books` on a fresh vault (never auto-created until you upload a book or pick it). Switch folders anytime in Settings without moving, renaming, or modifying any book file.
+- **Listen on walks.** Per-paragraph narration generated on demand with a 2-minute-behind / 10-minute-ahead buffer, exact sentence-by-sentence skipping (`⏮` / `⏭`), playback speed control, a built-in **Voice** picker with live book-passage samples, and automatic short descriptions for argument-carrying figures.
+- **Mark from the lock screen or earbuds.** Press **Next track** on headphones or the lock screen to mark the sentence you just heard (with a subtle chime and a generous Undo window). Tap **Mark** repeatedly to grow the selection: `●○○` sentence → `●●○` add sentence before → `●●●` whole paragraph.
+- **Spoken or typed notes anchored to sentences.** Hold **Note** to speak a thought anchored directly under the playing sentence, or tap to type. Automatically uses Loam's optional Dictation plugin when enabled, or falls back to your saved API key, browser speech recognition, or typing.
+- **Read in text view.** Follow along with full typography (`Newsreader`), jump chapters via a lazily cached table of contents, inspect marks in context, and widen highlights later.
+- **One vault Markdown note per book.** Every mark and note writes to `<Title> — notes.md` right beside the book, folded next to its full paragraph context so every highlight stays durable and searchable in plain Markdown.
+- **Share target on mobile.** Install Loam as a PWA and share `.epub` or `.pdf` files straight into Commonplace.
+
+## Install from a link
+
+In **Settings › Plugins › Install from a link**, paste this repository's tagged release URL:
+
+```text
+https://github.com/michaelhejazi/loam-commonplace
+```
+
+Turn the plugin on and open **Commonplace** from Loam's Apps menu.
+
+## Keys and what they cost
+
+Browsing your library, reading in text view, highlighting passages, typing notes, and using the agent tools all work **with no API key**.
+
+**Audio narration bills directly to your own API key** (set in **Settings › Connections › API keys**). Audio is synthesized **on demand** — only for paragraphs you actually play or buffer (~10 minutes ahead) — and cached locally for **48 hours after last play**, so replaying a passage within 48 hours costs nothing and unread chapters are never billed.
+
+Here is the plain per-book cost estimate for a typical **80,000-word (~9-hour)** nonfiction book (at ~25 output audio tokens/sec ≈ 1,500 audio tokens/min):
+
+| Provider & model | Token pricing | Approx. per hour | Approx. per ~9-hr book |
+| --- | --- | --- | --- |
+| **Google Gemini** (`gemini-3.8-flash-tts`, preferred) — *intro rate through Dec 31, 2026* | $0.50 / 1M input text tokens · $9.00 / 1M output audio tokens | ~$0.85 / hr | **~$7–$8** |
+| **Google Gemini** (`gemini-3.8-flash-tts`) — *standard rate from Jan 1, 2027* | $1.00 / 1M input text tokens · $18.00 / 1M output audio tokens | ~$1.65 / hr | **~$14–$16** |
+| **OpenAI** (`gpt-4o-mini-tts`, fallback if no Google key) | $0.60 / 1M input text tokens · $12.00 / 1M output audio tokens | ~$0.90–$1.10 / hr | **~$8–$10** |
+
+*Figure descriptions (generated once per diagram and cached) and optional spoken-note transcription add only a few cents per book. Verify current rates before heavy listening at [ai.google.dev/pricing](https://ai.google.dev/pricing) and [openai.com/api/pricing](https://openai.com/api/pricing/).*
+
+## What leaves your server (every contacted host)
+
+Every outbound host matches `touches.network` in [PLUGIN.md](PLUGIN.md):
+
+- **`generativelanguage.googleapis.com`** *(optional)* — Receives individual book paragraphs when generating narration, figure images once when generating a short description, and short audio clips when transcribing spoken notes (if Dictation is off).
+- **`api.openai.com`** *(optional)* — Fallback for paragraph narration and spoken-note transcription only when no Google Gemini key is configured.
+- *Browser speech services (client-side only):* If neither Dictation nor an API key is configured and you press the microphone button, your browser's built-in `SpeechRecognition` API may contact its vendor service.
+
+No full book file is ever uploaded to any TTS provider; only the paragraphs you listen to are sent.
+
+## Optional integrations
+
+Commonplace works completely standalone and shows zero extra UI when optional plugins are absent:
+
+- **Dictation plugin:** Used automatically for spoken notes (respecting your preferred microphone, polish level, and vault vocabulary terms).
+- **reMarkable plugin (`remarkable.sync` v2):** When the standalone **reMarkable** plugin is installed and paired, Commonplace discovers it over loopback and offers **Send to reMarkable** / **Remove** controls on each book sheet. Reading places stay in sync, and tablet highlights, handwritten notes, inserted pages, and page tags merge directly into the same `<Title> — notes.md` (phone marks in rust, tablet marks in green) with idempotent deduplication. When reMarkable is not installed, all tablet controls stay hidden with zero errors.
+
+## System dependencies
+
+- **`uv` (Python environment):** Loam creates `.venv` automatically from `pyproject.toml` and `uv.lock` (`uv sync --frozen --no-dev`). Includes `pymupdf`, `beautifulsoup4`, `lxml`, and `pillow`.
+- **`ffmpeg` (for audio narration):** Encodes 24 kHz PCM narration into loudness-normalized 64 kbps MP3 clips. Preinstalled on hosted Loam servers; on self-hosted Debian/Ubuntu install with `sudo apt install ffmpeg`.
+- **`tesseract` (optional, for scanned PDFs only):** Text-based PDFs and all EPUBs work without `tesseract`. If you add an image-only scanned PDF and `tesseract` is not installed (`sudo apt install tesseract-ocr`), Commonplace degrades cleanly without crashing or failing install and reports OCR status in `/api/status`.
+
+## Audio cache cleanup
+
+Cached MP3 segments live in private local storage (`$LOAM_PLUGIN_PRIVATE/audio/`) and are swept automatically **48 hours after last play** both in-process and by a 6-hourly timer (`server/sweep.py`).
+
+## Agent tools (`reading_*`)
+
+Available on both `persona` and `engineer` lanes (`tools/reading_mcp.py`):
+
+| Tool | Purpose |
+| --- | --- |
+| `reading_list` | List books in your configured library folder (filterable by `reading`, `want_to_read`, `finished`, or `all`) |
+| `reading_search` | Search across titles, authors, and notes |
+| `reading_book` | Inspect a book's metadata, status, reading progress, chapters, and mark counts |
+| `reading_read` | Read a chapter or paragraph slice from an EPUB or PDF |
+| `reading_read_note` | Read the full `<Title> — notes.md` Markdown note for a book |
+| `reading_add_note` | Append an anchored or general note to a book's note |
+| `reading_set_status` | Change a book's status (`want_to_read`, `reading`, `finished`) |
+| `reading_add_book` | Copy or register an EPUB/PDF into the configured library folder |
+
+Commonplace also advertises the generic loopback service `reading.library` v1 at `/service` (read-only book listing and rescanning for companion importers).
+
+## Running tests
+
+```bash
+.venv/bin/python -m unittest discover -s tests -p 'test_*.py' -v
+node --test tests/test_buffer_and_mark.mjs tests/test_note_voice.mjs
+```
+
+## Made by
+
+Michael Hejazi. Under the MIT license ([LICENSE](LICENSE)).

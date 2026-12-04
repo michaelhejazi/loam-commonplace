@@ -1,0 +1,30 @@
+{
+  "name": "Commonplace",
+  "short_name": "Commonplace",
+  "description": "Listen to your book library on walks, mark sentences, and record spoken notes.",
+  "id": "/x/reading/",
+  "start_url": "/x/reading/",
+  "scope": "/x/reading/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#16140f",
+  "theme_color": "#16140f",
+  "icons": [
+    { "src": "/x/reading/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ],
+  "share_target": {
+    "action": "/x/reading/share",
+    "method": "POST",
+    "enctype": "multipart/form-data",
+    "params": {
+      "title": "title",
+      "text": "text",
+      "files": [
+        {
+          "name": "book",
+          "accept": ["application/epub+zip", "application/pdf", ".epub", ".pdf"]
+        }
+      ]
+    }
+  }
+}
