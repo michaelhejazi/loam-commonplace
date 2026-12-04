@@ -72,7 +72,7 @@ No full book file is ever uploaded to any TTS provider; only the paragraphs you 
 Commonplace works completely standalone and shows zero extra UI when optional plugins are absent:
 
 - **Dictation plugin:** Used automatically for spoken notes (respecting your preferred microphone, polish level, and vault vocabulary terms).
-- **reMarkable plugin (`remarkable.sync` v2):** When the standalone **reMarkable** plugin is installed and paired, Commonplace discovers it over loopback and offers **Send to reMarkable** / **Remove** controls on each book sheet. Reading places stay in sync, and tablet highlights, handwritten notes, inserted pages, and page tags merge directly into the same `<Title> — notes.md` (phone marks in rust, tablet marks in green) with idempotent deduplication. When reMarkable is not installed, all tablet controls stay hidden with zero errors.
+- **reMarkable plugin (`remarkable.sync` v2):** When the standalone **reMarkable** plugin is installed and paired, Commonplace discovers it over loopback via Loam's token-free `LOAM_PLUGIN_SERVICES_URL` endpoint (`GET /v1/plugin-services` on the plugin gateway, without reading any broker token) and offers **Send to reMarkable** / **Remove** controls on each book sheet. Reading places stay in sync, and tablet highlights, handwritten notes, inserted pages, and page tags merge directly into the same `<Title> — notes.md` (phone marks in rust, tablet marks in green) with idempotent deduplication. When reMarkable is not installed — or on an older Loam without token-free service discovery — all tablet controls stay hidden with zero errors.
 
 ## System dependencies
 
