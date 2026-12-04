@@ -1244,7 +1244,8 @@ class ReadingPluginTests(unittest.TestCase):
                 ],
             },
         }
-        broker_ver = {"v": 1}
+        svc_ver = {"v": 1}
+        discovery_auth_headers: list[str | None] = []
 
         class _RmV2Handler(BaseHTTPRequestHandler):
             def log_message(self, *_a):
@@ -1260,10 +1261,11 @@ class ReadingPluginTests(unittest.TestCase):
 
             def do_GET(self):
                 if self.path.startswith("/v1/plugin-services"):
+                    discovery_auth_headers.append(self.headers.get("Authorization"))
                     return self._send(200, {"services": [{
                         "plugin": "remarkable",
                         "interface": "remarkable.sync",
-                        "version": broker_ver["v"],
+                        "version": svc_ver["v"],
                         "url": f"http://127.0.0.1:{rm_port}/service",
                     }]})
                 if self.path.startswith("/service/documents"):
@@ -1287,9 +1289,9 @@ class ReadingPluginTests(unittest.TestCase):
         rm_port = rm_srv.server_address[1]
         threading.Thread(target=rm_srv.serve_forever, daemon=True).start()
 
-        prev_broker = os.environ.get("LOAM_BROKER_URL")
+        prev_services = os.environ.get("LOAM_PLUGIN_SERVICES_URL")
         prev_rm = os.environ.pop("REMARKABLE_SERVICE_URL", None)
-        os.environ["LOAM_BROKER_URL"] = f"http://127.0.0.1:{rm_port}"
+        os.environ["LOAM_PLUGIN_SERVICES_URL"] = f"http://127.0.0.1:{rm_port}/v1/plugin-services"
         srv = None
         ctx = None
         try:
@@ -1298,13 +1300,15 @@ class ReadingPluginTests(unittest.TestCase):
             threading.Thread(target=srv.serve_forever, daemon=True).start()
             base = f"http://127.0.0.1:{port}"
 
-            # v1 service is ignored (requires v2)
+            # v1 service is ignored (requires v2), and discovery sends no Authorization header
             st1 = json.loads(urllib.request.urlopen(f"{base}/api/status", timeout=10).read())
             self.assertFalse(st1["remarkable_available"])
             self.assertFalse(st1["ocr"]["available"])
+            self.assertTrue(discovery_auth_headers)
+            self.assertTrue(all(h is None for h in discovery_auth_headers))
 
-            # Switch broker advertisement to v2 -> available & pulls cleanly
-            broker_ver["v"] = 2
+            # Switch gateway service advertisement to v2 -> available & pulls cleanly
+            svc_ver["v"] = 2
             ctx["remarkable"]._cache["known"] = False
             res = ctx["remarkable"].pull_updates(force_full=True)
             self.assertTrue(res["ok"])
@@ -1371,10 +1375,10 @@ class ReadingPluginTests(unittest.TestCase):
                 srv.server_close()
             rm_srv.shutdown()
             rm_srv.server_close()
-            if prev_broker is None:
-                os.environ.pop("LOAM_BROKER_URL", None)
+            if prev_services is None:
+                os.environ.pop("LOAM_PLUGIN_SERVICES_URL", None)
             else:
-                os.environ["LOAM_BROKER_URL"] = prev_broker
+                os.environ["LOAM_PLUGIN_SERVICES_URL"] = prev_services
             if prev_rm is not None:
                 os.environ["REMARKABLE_SERVICE_URL"] = prev_rm
 
@@ -1943,9 +1947,9 @@ class ReadingPluginTests(unittest.TestCase):
             srv.server_close()
 
         # 2. Brand-new empty vault: defaults to Books without auto-creating Books or 30_LIBRARY/Books,
-        # standalone without read-aloud samples, remarkable broker, or API keys
+        # standalone without read-aloud samples, service discovery, or API keys (also simulates older Loam)
         fresh_tmp = Path(tempfile.mkdtemp(prefix="reading-fresh-"))
-        saved_env = {k: os.environ.get(k) for k in ("LOAM_VAULT", "LOAM_VAULT_DATA_DIR", "LOAM_PLUGIN_PRIVATE", "LOAM_PLUGIN_DATA", "LOAM_BROKER_URL", "REMARKABLE_SERVICE_URL", "READING_BOOKS_DIR", "READING_FALLBACK_SAMPLES_DIR")}
+        saved_env = {k: os.environ.get(k) for k in ("LOAM_VAULT", "LOAM_VAULT_DATA_DIR", "LOAM_PLUGIN_PRIVATE", "LOAM_PLUGIN_DATA", "LOAM_PLUGIN_SERVICES_URL", "REMARKABLE_SERVICE_URL", "READING_BOOKS_DIR", "READING_FALLBACK_SAMPLES_DIR")}
         try:
             fresh_vault = fresh_tmp / "vault"
             fresh_vault.mkdir()
@@ -1953,7 +1957,7 @@ class ReadingPluginTests(unittest.TestCase):
             os.environ["LOAM_VAULT_DATA_DIR"] = str(fresh_vault / "99_SYSTEM" / "Loam" / "data" / "reading")
             os.environ["LOAM_PLUGIN_PRIVATE"] = str(fresh_tmp / "private")
             os.environ["LOAM_PLUGIN_DATA"] = str(fresh_tmp / "data")
-            for k in ("LOAM_BROKER_URL", "REMARKABLE_SERVICE_URL", "READING_BOOKS_DIR", "READING_FALLBACK_SAMPLES_DIR"):
+            for k in ("LOAM_PLUGIN_SERVICES_URL", "REMARKABLE_SERVICE_URL", "READING_BOOKS_DIR", "READING_FALLBACK_SAMPLES_DIR"):
                 os.environ.pop(k, None)
 
             fcfg = Config()
@@ -1979,29 +1983,44 @@ class ReadingPluginTests(unittest.TestCase):
                 self.assertIsNone(voice_body["sample_preview"]["text"])
                 self.assertTrue(all(not v["has_fallback_sample"] for v in voice_body["voices"]))
 
-                # Broker returning empty services list must keep remarkable_available=False (no stale ports.json leak)
-                class EmptyBroker(BaseHTTPRequestHandler):
+                # Gateway returning empty services list or 404 (older Loam) must keep remarkable_available=False with no errors
+                gw_mode = {"status": 200}
+
+                class StubGateway(BaseHTTPRequestHandler):
                     def log_message(self, fmt, *args):
                         pass
                     def do_GET(self):
-                        raw = json.dumps({"services": []}).encode()
-                        self.send_response(200)
-                        self.send_header("Content-Type", "application/json")
+                        if gw_mode["status"] == 404:
+                            raw = b"a plugin's address is /x/<id>/\n"
+                            self.send_response(404)
+                            self.send_header("Content-Type", "text/plain; charset=utf-8")
+                        else:
+                            raw = json.dumps({"services": []}).encode()
+                            self.send_response(200)
+                            self.send_header("Content-Type", "application/json")
                         self.send_header("Content-Length", str(len(raw)))
                         self.end_headers()
                         self.wfile.write(raw)
 
-                bsrv = ThreadingHTTPServer(("127.0.0.1", 0), EmptyBroker)
-                bt = threading.Thread(target=bsrv.serve_forever, daemon=True)
-                bt.start()
+                gsrv = ThreadingHTTPServer(("127.0.0.1", 0), StubGateway)
+                gt = threading.Thread(target=gsrv.serve_forever, daemon=True)
+                gt.start()
                 try:
-                    os.environ["LOAM_BROKER_URL"] = f"http://127.0.0.1:{bsrv.server_address[1]}"
-                    st_after_broker = json.loads(urllib.request.urlopen(f"{fbase}/api/status").read())
-                    self.assertFalse(st_after_broker["remarkable_available"])
+                    os.environ["LOAM_PLUGIN_SERVICES_URL"] = f"http://127.0.0.1:{gsrv.server_address[1]}/v1/plugin-services"
+                    st_after_gw = json.loads(urllib.request.urlopen(f"{fbase}/api/status").read())
+                    self.assertTrue(st_after_gw["ok"])
+                    self.assertFalse(st_after_gw["remarkable_available"])
+
+                    gw_mode["status"] = 404
+                    fctx["remarkable"]._cache["known"] = False
+                    st_old_gw = json.loads(urllib.request.urlopen(f"{fbase}/api/status").read())
+                    self.assertTrue(st_old_gw["ok"])
+                    self.assertFalse(st_old_gw["remarkable_available"])
+                    self.assertIsNone(fctx["remarkable"].discover())
                 finally:
-                    os.environ.pop("LOAM_BROKER_URL", None)
-                    bsrv.shutdown()
-                    bsrv.server_close()
+                    os.environ.pop("LOAM_PLUGIN_SERVICES_URL", None)
+                    gsrv.shutdown()
+                    gsrv.server_close()
 
                 # Uploading a book into fresh vault creates Books, pins books_folder, and returns no_key on /audio
                 sample_file = fresh_tmp / "First Book.epub"

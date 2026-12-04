@@ -1,7 +1,8 @@
 """Optional loopback client for a peer `remarkable.sync` v2 plugin service.
 
 Commonplace stays completely independent: when no `remarkable.sync` v2 service is
-advertised by Loam's broker, `is_available()` returns False, no requests are sent,
+advertised by Loam's plugin gateway (or on an older Loam without
+`LOAM_PLUGIN_SERVICES_URL`), `is_available()` returns False, no requests are sent,
 and the UI hides all reMarkable controls. When `remarkable` IS installed and on,
 Commonplace acts strictly as its client: sending book files with Commonplace's own
 paragraph/sentence anchor maps, pushing phone reading place and Finished moves,
@@ -17,7 +18,6 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlencode
 
@@ -240,7 +240,7 @@ class RemarkableClient:
     def __init__(self, store: Any) -> None:
         self.store = store
         self._cache_lock = threading.Lock()
-        self._cache: dict[str, Any] = {"broker": "", "url": None, "ts": 0.0, "known": False}
+        self._cache: dict[str, Any] = {"source": "", "url": None, "ts": 0.0, "known": False}
         self._pull_lock = threading.Lock()
         self._reg_lock = threading.Lock()
         self._callback_url: str | None = None
@@ -253,22 +253,14 @@ class RemarkableClient:
         if port and port > 0:
             self._callback_url = f"http://127.0.0.1:{int(port)}/service/events"
 
-    # -------- Discovery (broker is authoritative; never guesses from ports.json) --------
+    # -------- Discovery (token-free loopback plugin gateway; never guesses ports) --------
 
-    def _query_broker(self, broker_url: str, *, timeout: float = 2.5) -> tuple[bool, str | None]:
-        token_file = os.environ.get("LOAM_BROKER_TOKEN_FILE") or ""
-        headers = {"Accept": "application/json"}
-        if token_file and Path(token_file).is_file():
-            try:
-                tok = Path(token_file).read_text(encoding="utf-8").strip()
-                if tok:
-                    headers["Authorization"] = f"Bearer {tok}"
-            except OSError:
-                pass
+    def _query_services(self, services_url: str, *, timeout: float = 2.5) -> tuple[bool, str | None]:
+        sep = "&" if "?" in services_url else "?"
         try:
             req = urllib.request.Request(
-                f"{broker_url}/v1/plugin-services?interface=remarkable.sync",
-                headers=headers,
+                f"{services_url}{sep}interface=remarkable.sync",
+                headers={"Accept": "application/json"},
             )
             with urllib.request.urlopen(req, timeout=timeout) as res:
                 body = json.loads(res.read().decode("utf-8"))
@@ -292,24 +284,24 @@ class RemarkableClient:
         override = (os.environ.get("REMARKABLE_SERVICE_URL") or "").strip().rstrip("/")
         if override:
             return override
-        broker_url = (os.environ.get("LOAM_BROKER_URL") or "").strip().rstrip("/")
-        if not broker_url:
+        services_url = (os.environ.get("LOAM_PLUGIN_SERVICES_URL") or "").strip().rstrip("/")
+        if not services_url:
             return None
         now = time.monotonic()
         if use_cache:
             with self._cache_lock:
-                if self._cache["known"] and self._cache["broker"] == broker_url and (now - self._cache["ts"]) < 15.0:
+                if self._cache["known"] and self._cache["source"] == services_url and (now - self._cache["ts"]) < 15.0:
                     return self._cache["url"]
-        ok, url = self._query_broker(broker_url, timeout=timeout)
+        ok, url = self._query_services(services_url, timeout=timeout)
         with self._cache_lock:
             if ok:
                 prev_url = self._cache.get("url")
-                self._cache.update({"broker": broker_url, "url": url, "ts": now, "known": True})
+                self._cache.update({"source": services_url, "url": url, "ts": now, "known": True})
                 if url != prev_url:
                     self._registered_key = None
                     self._last_rev = 0
                 return url
-            if self._cache["known"] and self._cache["broker"] == broker_url and (now - self._cache["ts"]) < 60.0:
+            if self._cache["known"] and self._cache["source"] == services_url and (now - self._cache["ts"]) < 60.0:
                 return self._cache["url"]
             return None
 
