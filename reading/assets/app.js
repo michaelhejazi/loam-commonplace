@@ -3130,6 +3130,7 @@ function renderCoverTile(book, { eager = false, size = 'md', className = '', sho
       onload: (e) => {
         loadedCovers.add(book.id)
         e.currentTarget.classList.add('loaded')
+        e.currentTarget.parentElement?.classList.add('cover-ready')
       },
       onerror: (e) => {
         failedCovers.add(book.id)
@@ -3139,7 +3140,7 @@ function renderCoverTile(book, { eager = false, size = 'md', className = '', sho
   }
 
   return h('div', {
-    class: `cover-frame size-${size}${className ? ` ${className}` : ''}`,
+    class: `cover-frame size-${size}${className ? ` ${className}` : ''}${imgNode && loadedCovers.has(book.id) ? ' cover-ready' : ''}`,
     style: { '--cover-bg': pal[0], '--cover-fg': pal[1], '--cover-rule': pal[2] },
   },
     h('div', { class: 'cover-fallback', 'aria-hidden': imgNode ? 'true' : null },

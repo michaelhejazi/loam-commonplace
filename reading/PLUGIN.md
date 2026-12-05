@@ -1,12 +1,25 @@
 ---
 id: reading
 name: Commonplace
-version: 1.0.2
+version: 1.0.3
 author: Michael Hejazi
 api: 0
 kind: [app]
 description: "Listen to your book library on walks, mark sentences from the lock screen, and collect spoken notes in one vault note per book."
 icon: assets/icon.svg
+screenshots:
+  - src: assets/shots/commonplace-library-light.webp
+    src_dark: assets/shots/commonplace-library-dark.webp
+    caption: Pick up any book where you left off
+  - src: assets/shots/commonplace-phone-light.webp
+    src_dark: assets/shots/commonplace-phone-dark.webp
+    caption: Made for walks, on your phone
+  - src: assets/shots/commonplace-listen-light.webp
+    src_dark: assets/shots/commonplace-listen-dark.webp
+    caption: Listen with the text beside you, and mark the sentence you just heard
+  - src: assets/shots/commonplace-shelf-light.webp
+    src_dark: assets/shots/commonplace-shelf-dark.webp
+    caption: Your shelf, by reading, want to read and finished
 places: [apps.icon]
 overrides: []
 keys:

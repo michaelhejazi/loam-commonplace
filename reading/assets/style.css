@@ -301,6 +301,11 @@ summary:focus-visible,
   opacity: 1;
 }
 
+/* Once a real cover has loaded, the drawn fallback never shows through it,
+   even while a re-rendered <img> is still decoding. */
+.cover-frame.cover-ready .cover-fallback { visibility: hidden; }
+.cover-frame.cover-ready .cover-img { opacity: 1; transition: none; }
+
 .cover-progress-edge {
   position: absolute;
   left: 0;
