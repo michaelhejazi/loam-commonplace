@@ -1,6 +1,6 @@
 [project]
 name = "loam-reading"
-version = "1.0.1"
+version = "1.0.2"
 description = "Commonplace: Loam reading library, walking audiobook player, sentence marks, and vault notes"
 requires-python = ">=3.11"
 dependencies = [

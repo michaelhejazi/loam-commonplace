@@ -41,21 +41,17 @@ https://github.com/michaelhejazi/loam-commonplace
 
 Turn the plugin on and open **Commonplace** from Loam's Apps menu.
 
-## Keys and what they cost
+## Keys
 
 Browsing your library, reading in text view, highlighting passages, typing notes, and using the agent tools all work **with no API key**.
 
-**Audio narration bills directly to your own API key** (set in **Settings › Connections › API keys**). Audio is synthesized **on demand** — only for paragraphs you actually play or buffer (~10 minutes ahead) — and cached locally for **48 hours after last play**, so replaying a passage within 48 hours costs nothing and unread chapters are never billed.
+**Listening needs a Google Gemini or OpenAI key** of your own, saved in **Settings › Connections › API keys**; Google is used when both are saved. Narration is billed to that key by the provider. Commonplace keeps the bill small by design:
 
-Here is the plain per-book cost estimate for a typical **80,000-word (~9-hour)** nonfiction book (at ~25 output audio tokens/sec ≈ 1,500 audio tokens/min):
+- Audio is made **on demand**, only for the paragraphs you play and about ten minutes ahead of where you are. Chapters you never reach are never sent.
+- Each paragraph's audio is **cached on your server for 48 hours** after you last play it, so going back over a passage costs nothing.
+- Figure descriptions are made once per figure and kept.
 
-| Provider & model | Token pricing | Approx. per hour | Approx. per ~9-hr book |
-| --- | --- | --- | --- |
-| **Google Gemini** (`gemini-3.8-flash-tts`, preferred) — *intro rate through Dec 31, 2026* | $0.50 / 1M input text tokens · $9.00 / 1M output audio tokens | ~$0.85 / hr | **~$7–$8** |
-| **Google Gemini** (`gemini-3.8-flash-tts`) — *standard rate from Jan 1, 2027* | $1.00 / 1M input text tokens · $18.00 / 1M output audio tokens | ~$1.65 / hr | **~$14–$16** |
-| **OpenAI** (`gpt-4o-mini-tts`, fallback if no Google key) | $0.60 / 1M input text tokens · $12.00 / 1M output audio tokens | ~$0.90–$1.10 / hr | **~$8–$10** |
-
-*Figure descriptions (generated once per diagram and cached) and optional spoken-note transcription add only a few cents per book. Verify current rates before heavy listening at [ai.google.dev/pricing](https://ai.google.dev/pricing) and [openai.com/api/pricing](https://openai.com/api/pricing/).*
+The same key transcribes spoken notes when the Dictation plugin is not installed.
 
 ## What leaves your server (every contacted host)
 
