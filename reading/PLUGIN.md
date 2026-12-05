@@ -1,10 +1,10 @@
 ---
 id: reading
 name: Commonplace
-version: 1.0.1
+version: 1.0.2
 author: Michael Hejazi
 api: 0
-kind: [app, extension]
+kind: [app]
 description: "Listen to your book library on walks, mark sentences from the lock screen, and collect spoken notes in one vault note per book."
 icon: assets/icon.svg
 places: [apps.icon]

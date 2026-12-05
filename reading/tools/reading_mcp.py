@@ -334,7 +334,7 @@ def main() -> int:
                 "result": {
                     "protocolVersion": PROTOCOL,
                     "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "loam-reading", "version": "1.0.1"},
+                    "serverInfo": {"name": "loam-reading", "version": "1.0.2"},
                 },
             })
         elif method == "notifications/initialized":
