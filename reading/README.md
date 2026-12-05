@@ -7,14 +7,20 @@
 An independent book-reading and walking-audio app for [Loam](https://github.com/loamhq/loam) (plugin id `reading`). Point it at any folder of `.epub` or `.pdf` files in your vault, listen with natural on-demand narration using your own API key, tap from your phone or earbuds to mark the exact sentence you just heard, record anchored spoken notes, and keep everything together in a single readable Markdown note beside each book.
 
 <!-- loam:gallery -->
-![Browse your EPUB and PDF library with status filters and reading progress](assets/shots/commonplace-library-light.webp)
-*Browse your EPUB and PDF shelf in any vault folder you choose — book files are never modified.*
+![The library, with the books you are reading up top](assets/shots/commonplace-library-light.webp)
+*Pick up any book where you left off. Your books stay in your vault, untouched.*
 
-![Listen and mark sentences from the reader view with a live table of contents](assets/shots/commonplace-sheet-light.webp)
-*Clean reader and walking player with cached table of contents, speed and voice controls, Mark, and Note.*
+![The library and the player on a phone](assets/shots/commonplace-phone-light.webp)
+*Made for walks: the player on your phone, with Mark and Note under your thumb.*
 
-![Commonplace library in dark mode](assets/shots/commonplace-library-dark.webp)
-*Warm dark palette designed for evening reading and early morning walks.*
+![The player on a desktop, with the table of contents](assets/shots/commonplace-listen-light.webp)
+*Listen with the text beside you. With the reMarkable plugin, it knows where you stopped on the tablet.*
+
+![The finished shelf](assets/shots/commonplace-shelf-light.webp)
+*Your shelf, by reading, want to read and finished.*
+
+![The library in dark mode](assets/shots/commonplace-library-dark.webp)
+*Dark mode follows Loam.*
 <!-- /loam:gallery -->
 
 ## Who it is for
