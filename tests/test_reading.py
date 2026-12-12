@@ -2092,6 +2092,317 @@ class ReadingPluginTests(unittest.TestCase):
                     os.environ[k] = v
             shutil.rmtree(fresh_tmp, ignore_errors=True)
 
+    def test_remarkable_place_lifecycle_dismiss_reconcile_and_tablet_page(self) -> None:
+        """update_place & remove_book clear remarkable_place; _merge_doc validates freshness,
+        same-paragraph, off-device, dismissed (page, at), and tablet_page; push_place_async
+        updates tablet_page; dismiss endpoint persists across pulls until a genuine tablet move."""
+        from remarkable_client import RemarkableClient
+
+        cfg = Config()
+        store = LibraryStore(cfg)
+        books = store.list_books()
+        self.assertTrue(books)
+        bid = books[0]["id"]
+        bmap = store.get_book_map(bid)
+        paras = [p for p in bmap["paragraphs"] if p.get("sentences")]
+        self.assertGreaterEqual(len(paras), 3)
+        p0, p1, p2 = paras[0], paras[1], paras[2]
+
+        # Mock remarkable.sync v2 service for remove_book, push_place_async, and dismiss endpoint
+        push_response = {"ok": True, "mode": "write", "page": 114, "tablet_page": 114, "fallback_page": None}
+        rm_calls: list[tuple[str, str, dict]] = []
+
+        class _MockRmHandler(BaseHTTPRequestHandler):
+            def log_message(self, fmt: str, *args: object) -> None:
+                return
+
+            def do_POST(self) -> None:
+                n = int(self.headers.get("Content-Length") or "0")
+                raw = self.rfile.read(n).decode("utf-8") if n else "{}"
+                body = json.loads(raw) if raw else {}
+                rm_calls.append(("POST", self.path, body))
+                if self.path.endswith("/remove"):
+                    out = {"ok": True, "trashed": True}
+                elif self.path.endswith("/place"):
+                    out = dict(push_response)
+                else:
+                    out = {"ok": True}
+                data = json.dumps(out).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+        rm_srv = ThreadingHTTPServer(("127.0.0.1", 0), _MockRmHandler)
+        rm_port = rm_srv.server_address[1]
+        threading.Thread(target=rm_srv.serve_forever, daemon=True).start()
+
+        prev_rm_url = os.environ.get("REMARKABLE_SERVICE_URL")
+        os.environ["REMARKABLE_SERVICE_URL"] = f"http://127.0.0.1:{rm_port}"
+        srv = None
+        ctx = None
+        try:
+            srv, ctx = create_app(cfg, store=store)
+            port = srv.server_address[1]
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            base = f"http://127.0.0.1:{port}"
+            rm_client: RemarkableClient = ctx["remarkable"]
+
+            # 1. Start synced on device with a valid newer tablet place -> accepted & sets tablet_page
+            doc_new = {
+                "external_id": bid,
+                "doc_id": "rm-doc-life",
+                "on_device": True,
+                "removed_on_device": False,
+                "state": "synced",
+                "tablet_page": 87,
+                "last_rm_page": 87,
+                "place": {
+                    "page": 87,
+                    "para_id": p1["id"],
+                    "first_line": p1["text"][:80],
+                    "at": "2026-12-06T18:51:36Z",
+                },
+            }
+            rec = store.get_book_record(bid)
+            assert rec is not None
+            rm_client._merge_doc(bid, rec, doc_new)
+            bsum = store.get_book_summary(bid)
+            self.assertEqual(bsum["remarkable_place"]["page"], 87)
+            self.assertEqual(bsum["remarkable"]["tablet_page"], 87)
+
+            # 2. store.update_place clears remarkable_place immediately
+            bsum2 = store.update_place(
+                bid,
+                {"unit_index": 0, "para_id": p0["id"], "sent_id": p0["sentences"][0]["id"], "progress_pct": 12.0},
+                promote_reading=True,
+            )
+            self.assertIsNone(bsum2["remarkable_place"])
+
+            # 3. _merge_doc ignores stale/older remote_place (Dec 6 < local updated_at now) while syncing tablet_page
+            rec = store.get_book_record(bid)
+            assert rec is not None
+            rm_client._merge_doc(bid, rec, {
+                **doc_new,
+                "tablet_page": 114,
+                "last_pushed_at": "2026-12-07T17:05:57Z",
+            })
+            bsum3 = store.get_book_summary(bid)
+            self.assertIsNone(bsum3["remarkable_place"])
+            self.assertEqual(bsum3["remarkable"]["tablet_page"], 114)
+
+            # 4. _merge_doc ignores remote_place at the SAME para_id even with a future timestamp
+            rec = store.get_book_record(bid)
+            assert rec is not None
+            rm_client._merge_doc(bid, rec, {
+                **doc_new,
+                "tablet_page": 114,
+                "place": {
+                    "page": 114,
+                    "para_id": p0["id"],
+                    "first_line": p0["text"][:80],
+                    "at": "2099-01-01T00:00:00Z",
+                },
+            })
+            self.assertIsNone(store.get_book_summary(bid)["remarkable_place"])
+
+            # 5. _merge_doc accepts a genuinely newer tablet move on a different para_id
+            rec = store.get_book_record(bid)
+            assert rec is not None
+            newer_place = {
+                "page": 120,
+                "para_id": p2["id"],
+                "first_line": p2["text"][:80],
+                "at": "2099-01-02T00:00:00Z",
+            }
+            rm_client._merge_doc(bid, rec, {
+                **doc_new,
+                "tablet_page": 120,
+                "last_rm_page": 120,
+                "place": newer_place,
+            })
+            bsum5 = store.get_book_summary(bid)
+            self.assertEqual(bsum5["remarkable_place"]["page"], 120)
+            self.assertEqual(bsum5["remarkable"]["tablet_page"], 120)
+
+            # 6. POST /api/books/<id>/remarkable/place/dismiss clears banner and blocks repeat polls of same (page, at)
+            dismiss_req = urllib.request.Request(
+                f"{base}/api/books/{bid}/remarkable/place/dismiss",
+                data=json.dumps({}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            dismiss_out = json.loads(urllib.request.urlopen(dismiss_req, timeout=10).read())
+            self.assertTrue(dismiss_out["ok"])
+            self.assertIsNone(dismiss_out["book"]["remarkable_place"])
+
+            # Repeat pull of the exact same (page=120, at=2099-01-02...) does NOT resurface banner
+            rec = store.get_book_record(bid)
+            assert rec is not None
+            rm_client._merge_doc(bid, rec, {
+                **doc_new,
+                "tablet_page": 120,
+                "last_rm_page": 120,
+                "place": newer_place,
+            })
+            self.assertIsNone(store.get_book_summary(bid)["remarkable_place"])
+
+            # A genuine newer tablet move to page 125 DOES resurface the banner
+            rec = store.get_book_record(bid)
+            assert rec is not None
+            moved_place = {
+                "page": 125,
+                "para_id": p1["id"],
+                "first_line": p1["text"][:80],
+                "at": "2099-01-03T00:00:00Z",
+            }
+            rm_client._merge_doc(bid, rec, {
+                **doc_new,
+                "tablet_page": 125,
+                "last_rm_page": 125,
+                "place": moved_place,
+            })
+            self.assertEqual(store.get_book_summary(bid)["remarkable_place"]["page"], 125)
+
+            # 7. push_place_async updates book['remarkable']['tablet_page'] immediately on write response
+            push_response.update({"ok": True, "mode": "write", "page": 132, "tablet_page": 132, "fallback_page": None})
+            rm_client.push_place_async(bid, {"para_id": p2["id"], "updated_at": "2099-01-04T00:00:00Z"})
+            for _ in range(40):
+                if (store.get_book_summary(bid)["remarkable"] or {}).get("tablet_page") == 132:
+                    break
+                time.sleep(0.05)
+            self.assertEqual(store.get_book_summary(bid)["remarkable"]["tablet_page"], 132)
+
+            # 8. remove_book clears remarkable_place and tablet_page
+            code, _out = rm_client.remove_book(bid)
+            self.assertEqual(code, 200)
+            bsum8 = store.get_book_summary(bid)
+            self.assertFalse(bsum8["remarkable"]["on_remarkable"])
+            self.assertIsNone(bsum8["remarkable_place"])
+            self.assertIsNone(bsum8["remarkable"].get("tablet_page"))
+
+            # 9. _merge_doc ignores remote_place when on_device is False
+            rec = store.get_book_record(bid)
+            assert rec is not None
+            rm_client._merge_doc(bid, rec, {
+                **doc_new,
+                "on_device": False,
+                "state": "none",
+                "tablet_page": 10,
+                "place": moved_place,
+            })
+            bsum9 = store.get_book_summary(bid)
+            self.assertIsNone(bsum9["remarkable_place"])
+            self.assertIsNone(bsum9["remarkable"].get("tablet_page"))
+
+            # 10. reconcile_remarkable_places clears off-device stale remarkable_place & preserves valid untouched ones
+            store.update_book_remarkable_meta(bid, {"on_remarkable": False, "tablet_page": 10})
+            store.update_remarkable_place(bid, {"page": 10, "para_id": p1["id"], "first_line": "Old", "at": "2026-11-29T05:30:35Z"})
+            cleaned = store.reconcile_remarkable_places()
+            self.assertGreaterEqual(cleaned, 1)
+            bsum10 = store.get_book_summary(bid)
+            self.assertIsNone(bsum10["remarkable_place"])
+            self.assertIsNone(bsum10["remarkable"].get("tablet_page"))
+
+            # Valid untouched book (place=None, on_remarkable=True, pre-v2 migrated doc with place=None & last_rm_page=38)
+            with store._lock:
+                store._data["books"][bid]["place"] = None
+                store._save_library()
+            store.update_book_remarkable_meta(bid, {"on_remarkable": True, "state": "synced"})
+            store.update_remarkable_place(bid, {"page": 38, "para_id": p1["id"], "first_line": "Legacy valid", "at": "2026-12-03T17:48:28Z"})
+            self.assertEqual(store.reconcile_remarkable_places(), 0)
+            rec = store.get_book_record(bid)
+            assert rec is not None
+            rm_client._merge_doc(bid, rec, {
+                "external_id": bid,
+                "doc_id": "rm-doc-legacy",
+                "on_device": True,
+                "removed_on_device": False,
+                "state": "synced",
+                "last_rm_page": 38,
+                "last_pushed_at": None,
+                "tablet_page": 38,
+                "place": None,
+            })
+            bsum_leg = store.get_book_summary(bid)
+            self.assertEqual(bsum_leg["remarkable_place"]["page"], 38)
+            self.assertEqual(bsum_leg["remarkable"]["tablet_page"], 38)
+        finally:
+            if ctx is not None:
+                ctx["stop_sweep"].set()
+                ctx["lookahead"].shutdown()
+            if srv is not None:
+                srv.shutdown()
+                srv.server_close()
+            rm_srv.shutdown()
+            rm_srv.server_close()
+            if prev_rm_url is None:
+                os.environ.pop("REMARKABLE_SERVICE_URL", None)
+            else:
+                os.environ["REMARKABLE_SERVICE_URL"] = prev_rm_url
+
+    def test_openai_realtime_tts_fallback_status_and_synth(self) -> None:
+        """OpenAI fallback uses gpt-realtime-2.1-mini over /v1/realtime and reports it in provider_status."""
+        import base64
+        import websockets.sync.server as ws_server
+        from tts import OPENAI_TTS_MODEL, SpeechEngine, TTSError
+
+        captured: dict[str, Any] = {}
+        pcm_sample = b"\x01\x02" * 480  # 20ms of 24kHz 16-bit PCM
+
+        def handler(ws: Any) -> None:
+            captured["path"] = ws.request.path
+            captured["auth"] = ws.request.headers.get("Authorization")
+            ws.send(json.dumps({"type": "session.created", "session": {"id": "sess_test"}}))
+            req_msg = json.loads(ws.recv(timeout=5))
+            captured["req"] = req_msg
+            if "trigger-error" in json.dumps(req_msg):
+                ws.send(json.dumps({"type": "error", "error": {"code": "invalid_request", "message": "bad input"}}))
+                return
+            mid = len(pcm_sample) // 2
+            ws.send(json.dumps({"type": "response.output_audio.delta", "delta": base64.b64encode(pcm_sample[:mid]).decode("ascii")}))
+            ws.send(json.dumps({"type": "response.output_audio.delta", "delta": base64.b64encode(pcm_sample[mid:]).decode("ascii")}))
+            ws.send(json.dumps({"type": "response.done", "response": {"status": "completed"}}))
+
+        with ws_server.serve(handler, "127.0.0.1", 0) as srv:
+            port = srv.socket.getsockname()[1]
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            try:
+                keys_file = self.tmp / "private" / "openai_only_keys.env"
+                keys_file.parent.mkdir(parents=True, exist_ok=True)
+                keys_file.write_text("OPENAI_API_KEY=sk-test-realtime\n", encoding="utf-8")
+                cfg = Config()
+                cfg.keys_file = keys_file
+                cfg.openai_url = f"http://127.0.0.1:{port}"
+                saved_env = {k: os.environ.pop(k, None) for k in ("READING_OVERRIDE_GEMINI_API_KEY", "READING_OVERRIDE_OPENAI_API_KEY")}
+                try:
+                    eng = SpeechEngine(cfg)
+                    st = eng.provider_status()
+                    self.assertEqual(st, {"available": True, "provider": "openai", "tts_model": OPENAI_TTS_MODEL})
+                    self.assertEqual(OPENAI_TTS_MODEL, "gpt-realtime-2.1-mini")
+
+                    pcm, rate = eng._openai_tts("Hello from the harbor.", "Aoede", "calm")
+                    self.assertEqual(rate, 24000)
+                    self.assertEqual(pcm, pcm_sample)
+                    self.assertEqual(captured["path"], "/v1/realtime?model=gpt-realtime-2.1-mini")
+                    self.assertEqual(captured["auth"], "Bearer sk-test-realtime")
+                    self.assertEqual(captured["req"]["type"], "response.create")
+                    self.assertEqual(captured["req"]["response"]["output_modalities"], ["audio"])
+                    self.assertEqual(captured["req"]["response"]["audio"]["output"]["voice"], "marin")
+                    self.assertEqual(captured["req"]["response"]["audio"]["output"]["format"], {"type": "audio/pcm", "rate": 24000})
+
+                    with self.assertRaises(TTSError) as cm:
+                        eng._openai_tts("Please trigger-error now.", "Charon", "calm")
+                    self.assertIn("invalid_request", str(cm.exception))
+                finally:
+                    for k, v in saved_env.items():
+                        if v is not None:
+                            os.environ[k] = v
+            finally:
+                srv.shutdown()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

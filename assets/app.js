@@ -601,6 +601,7 @@ const state = {
   sessionPlayedS: 0,
   lastTickAudioTime: null,
   engagedInBook: false,
+  placeDirty: false,
   scrubbing: false,
 
   // Hold to speak & Note sheet
@@ -869,6 +870,7 @@ const player = new ContinuousPlayer({
         const dt = localTime - state.lastTickAudioTime
         if (dt > 0 && dt <= 2.5) {
           state.sessionPlayedS += dt
+          state.placeDirty = true
         }
       }
       state.lastTickAudioTime = localTime
@@ -959,6 +961,10 @@ function updateMediaSessionPosition(force = false) {
 
 function seekInCurrentUnit(targetLocalS, { persist = true } = {}) {
   const clamped = Math.max(0, Number(targetLocalS) || 0)
+  if (persist) {
+    state.placeDirty = true
+    clearRemarkableBannerLocal()
+  }
   const ok = player.seekLocal(clamped)
   if (!ok) {
     loadUnit(state.unitIndex, { autoplay: state.playing, seekTime: clamped, savePlace: persist })
@@ -1028,11 +1034,95 @@ function shouldPersistPlace() {
   return state.book.status === 'reading' || state.engagedInBook
 }
 
+function hasUnsavedPlace() {
+  return Boolean(state.placeDirty || state.playing || savePlaceTimer)
+}
+
+function isIsoNewer(candidate, baseline) {
+  if (!candidate) return false
+  if (!baseline) return true
+  const cMs = Date.parse(candidate)
+  const bMs = Date.parse(baseline)
+  if (!Number.isNaN(cMs) && !Number.isNaN(bMs)) return cMs > bMs
+  return String(candidate) > String(baseline)
+}
+
+function shouldShowRemarkableResumeBanner(b) {
+  if (!state.remarkableAvailable || !b) return false
+  if (!b.remarkable?.on_remarkable) return false
+  const rp = b.remarkable_place
+  if (!rp || rp.page == null || !rp.para_id) return false
+  if (b.place?.para_id && b.place.para_id === rp.para_id) return false
+  if (b.place?.updated_at && !isIsoNewer(rp.at, b.place.updated_at)) return false
+  if (!state.units.length) return false
+  const curUnit = state.units[state.unitIndex]
+  if (curUnit && Array.isArray(curUnit.para_ids) && curUnit.para_ids.includes(rp.para_id)) return false
+  const sents = currentSentences()
+  const curSent = sents[activeSentenceIndex()]
+  if (curSent?.para_id && curSent.para_id === rp.para_id) return false
+  return state.units.some((u) => Array.isArray(u.para_ids) && u.para_ids.includes(rp.para_id))
+}
+
+function clearRemarkableBannerLocal(bookId = state.book?.id) {
+  if (!bookId) return false
+  let cleared = false
+  if (state.book?.id === bookId && state.book.remarkable_place) {
+    state.book.remarkable_place = null
+    cleared = true
+  }
+  const idx = state.books.findIndex((x) => x.id === bookId)
+  if (idx >= 0 && state.books[idx].remarkable_place) {
+    state.books[idx] = { ...state.books[idx], remarkable_place: null }
+    cleared = true
+  }
+  if (state.bookSheet?.bookId === bookId && state.bookSheet.summary?.remarkable_place) {
+    state.bookSheet.summary = { ...state.bookSheet.summary, remarkable_place: null }
+  }
+  return cleared
+}
+
+async function continueFromRemarkablePlace() {
+  const b = state.book
+  const rp = b?.remarkable_place
+  if (!b || !rp?.para_id) return
+  const targetIdx = state.units.findIndex((x) => (x.para_ids || []).includes(rp.para_id))
+  clearRemarkableBannerLocal(b.id)
+  if (targetIdx < 0) {
+    render()
+    return
+  }
+  const targetUnit = state.units[targetIdx]
+  const targetSent = (targetUnit?.sentences || []).find((s) => s.para_id === rp.para_id)
+  state.engagedInBook = true
+  await loadUnit(targetIdx, {
+    autoplay: false,
+    seekSentenceId: targetSent?.id || null,
+    seekTime: 0,
+    savePlace: false,
+  })
+  scheduleSavePlace(true, { promoteReading: true })
+}
+
+function dismissRemarkablePlace() {
+  const b = state.book
+  const rp = b?.remarkable_place
+  if (!b || !rp) return
+  const payload = { page: rp.page, at: rp.at || '' }
+  clearRemarkableBannerLocal(b.id)
+  render()
+  apiJson('POST', `api/books/${encodeURIComponent(b.id)}/remarkable/place/dismiss`, payload)
+    .then((res) => {
+      if (res?.book) applyUpdatedBook(res.book)
+    })
+    .catch(() => {})
+}
+
 function scheduleSavePlace(immediate = false, { promoteReading = false } = {}) {
   if (!state.book || !state.units.length) return
   if (!promoteReading && !shouldPersistPlace()) return
   const doSave = () => {
     savePlaceTimer = null
+    state.placeDirty = false
     const u = state.units[state.unitIndex]
     if (!u || !state.book) return
     const sents = currentSentences()
@@ -1051,6 +1141,7 @@ function scheduleSavePlace(immediate = false, { promoteReading = false } = {}) {
       progress_pct: pct,
     }
     state.book.place = { ...(state.book.place || {}), ...place }
+    clearRemarkableBannerLocal(state.book.id)
     if (promoteReading && state.book.status === 'want_to_read') {
       state.book.status = 'reading'
     }
@@ -1115,6 +1206,10 @@ async function loadUnit(
 ) {
   if (!state.book || !state.units.length) return
   const clamped = Math.max(0, Math.min(state.units.length - 1, index))
+  if (savePlace && !fromEnded) {
+    state.placeDirty = true
+    clearRemarkableBannerLocal()
+  }
   if (!fromEnded) {
     state.prevUnitHeardSentId = null
   }
@@ -1174,11 +1269,13 @@ async function startPlayback() {
   if (state.voiceSheet?.playingVoice || state.voiceSheet?.loadingVoice || !sampleAudioEl.paused) {
     stopVoiceSample({ redraw: false })
   }
+  if (clearRemarkableBannerLocal()) render()
   registerMediaSessionHandlers()
   updateMediaSessionMetadata()
   triggerServerPrefetch(state.unitIndex)
   const ok = await player.play()
   if (ok) {
+    state.placeDirty = true
     state.lastTickAudioTime = state.currentTime
     updateMediaSessionPosition(true)
     render()
@@ -1186,9 +1283,10 @@ async function startPlayback() {
 }
 
 function pausePlayback() {
+  const wasPlaying = state.playing
   player.pause({ userInitiated: true })
   state.lastTickAudioTime = null
-  if (shouldPersistPlace()) scheduleSavePlace(true)
+  if ((wasPlaying || hasUnsavedPlace()) && shouldPersistPlace()) scheduleSavePlace(true)
   render()
 }
 
@@ -1247,7 +1345,7 @@ document.addEventListener('visibilitychange', () => {
     mse_ahead_s: player.mode === 'mse' ? Math.round(player.mseAheadSeconds() * 10) / 10 : null,
   }, { immediate: document.hidden })
   if (document.hidden) {
-    if (shouldPersistPlace()) scheduleSavePlace(true)
+    if (hasUnsavedPlace() && shouldPersistPlace()) scheduleSavePlace(true)
   } else {
     player.recover('visible')
     if (pendingRenderOnVisible) render()
@@ -1259,7 +1357,7 @@ document.addEventListener('freeze', () => {
   diag.log('page_freeze', {
     mse_ahead_s: player.mode === 'mse' ? Math.round(player.mseAheadSeconds() * 10) / 10 : null,
   }, { immediate: true })
-  if (shouldPersistPlace()) scheduleSavePlace(true)
+  if (hasUnsavedPlace() && shouldPersistPlace()) scheduleSavePlace(true)
 })
 
 document.addEventListener('resume', () => {
@@ -1273,7 +1371,7 @@ document.addEventListener('resume', () => {
 
 window.addEventListener('pagehide', () => {
   diag.log('page_hide', {}, { immediate: true })
-  if (shouldPersistPlace()) scheduleSavePlace(true)
+  if (hasUnsavedPlace() && shouldPersistPlace()) scheduleSavePlace(true)
 })
 
 window.addEventListener('pageshow', (e) => {
@@ -2795,6 +2893,7 @@ async function openBook(bookId, view = 'listen', { chapterIndex = null } = {}) {
     state.sessionPlayedS = 0
     state.lastTickAudioTime = null
     state.engagedInBook = state.book.status === 'reading'
+    state.placeDirty = false
 
     initBufferForBook()
     initMarkController()
@@ -3045,6 +3144,7 @@ function seekChapterFraction(frac) {
   const chIdx = u?.chapter_index ?? 0
   const chUnits = state.units.filter((x) => x.chapter_index === chIdx)
   if (!chUnits.length) return
+  clearRemarkableBannerLocal()
   const clamped = Math.max(0, Math.min(1, frac))
   // Map fraction across chapter duration for accurate scrubbing
   const durs = chUnits.map((unit) => {
@@ -3747,8 +3847,10 @@ function renderBookSheet() {
   const onRm = rmInfo.state === 'synced' || rmInfo.state === 'in_finished'
 
   const rmSubBits = [
+    onRm && rm.fallback_page
+      ? `Pick up at p. ${rm.fallback_page}`
+      : (onRm && rm.tablet_page ? `Tablet at p. ${rm.tablet_page}` : null),
     rm.new_from_remarkable > 0 ? `${rm.new_from_remarkable} new` : null,
-    rm.fallback_page ? `Pick up at p. ${rm.fallback_page}` : null,
   ].filter(Boolean)
 
   return h('div', {
@@ -4151,21 +4253,38 @@ function renderListen() {
       )
     : null
 
-  const rmBanner = state.remarkableAvailable && b?.remarkable_place
-    ? h('div', { class: 'rm-resume-banner' },
-        h('div', {},
-          h('strong', { text: `You read to p. ${b.remarkable_place.page} on your reMarkable.` }),
-          b.remarkable_place.first_line ? h('div', { text: `“${b.remarkable_place.first_line}”` }) : null,
+  const rmBanner = shouldShowRemarkableResumeBanner(b)
+    ? h('aside', {
+        class: 'rm-resume-banner',
+        role: 'region',
+        'aria-label': `Resume from reMarkable page ${b.remarkable_place.page}`,
+      },
+        h('div', { class: 'rm-resume-copy' },
+          h('div', { class: 'rm-resume-kicker' },
+            h('span', { class: 'rm-resume-dot', 'aria-hidden': 'true' }),
+            h('span', { text: 'reMarkable' }),
+          ),
+          h('div', { class: 'rm-resume-title', text: `You read to p. ${b.remarkable_place.page} on reMarkable` }),
+          b.remarkable_place.first_line
+            ? h('p', { class: 'rm-resume-quote', text: `“${b.remarkable_place.first_line}”` })
+            : null,
         ),
-        h('button', {
-          class: 'btn btn-primary',
-          type: 'button',
-          text: 'Continue there',
-          onclick: () => {
-            const targetIdx = state.units.findIndex((x) => (x.para_ids || []).includes(b.remarkable_place.para_id))
-            if (targetIdx >= 0) loadUnit(targetIdx, { autoplay: false, seekTime: 0 })
-          },
-        }),
+        h('div', { class: 'rm-resume-actions' },
+          h('button', {
+            class: 'btn rm-resume-cta',
+            type: 'button',
+            'data-action': 'rm-resume-continue',
+            onclick: () => continueFromRemarkablePlace(),
+          }, 'Continue there'),
+          h('button', {
+            class: 'rm-resume-dismiss',
+            type: 'button',
+            'aria-label': 'Dismiss',
+            title: 'Dismiss',
+            'data-action': 'rm-resume-dismiss',
+            onclick: () => dismissRemarkablePlace(),
+          }, ICONS.close(15)),
+        ),
       )
     : null
 

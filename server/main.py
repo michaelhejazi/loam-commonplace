@@ -879,6 +879,19 @@ def create_app(
                         return self._send_json(404, {"error": "Book not found."})
                     return self._send_json(200, {"book": lib.clear_remarkable_unread(bid)})
 
+                m_rm_dismiss = re.fullmatch(r"/api/books/([^/]+)/remarkable/place/dismiss", path)
+                if m_rm_dismiss and method == "POST":
+                    bid = lib.resolve_book_id(unquote(m_rm_dismiss.group(1)))
+                    if not bid:
+                        return self._send_json(404, {"error": "Book not found."})
+                    body = self._read_json()
+                    summary = lib.dismiss_remarkable_place(
+                        bid,
+                        page=body.get("page") if isinstance(body, dict) else None,
+                        at=body.get("at") if isinstance(body, dict) else None,
+                    )
+                    return self._send_json(200, {"ok": True, "book": summary})
+
                 m_ch = re.fullmatch(r"/api/books/([^/]+)/chapter/(\d+)", path)
                 if m_ch and method == "GET":
                     bid = lib.resolve_book_id(unquote(m_ch.group(1)))

@@ -75,6 +75,34 @@ def _utc_now() -> str:
     return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _parse_iso_ts(val: Any) -> dt.datetime | None:
+    raw = str(val or "").strip()
+    if not raw:
+        return None
+    try:
+        parsed = dt.datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=dt.timezone.utc)
+        return parsed.astimezone(dt.timezone.utc)
+    except ValueError:
+        return None
+
+
+def is_ts_strictly_newer(candidate: Any, baseline: Any) -> bool:
+    """Return True iff ISO timestamp `candidate` is strictly newer than `baseline`."""
+    cand_dt = _parse_iso_ts(candidate)
+    base_dt = _parse_iso_ts(baseline)
+    if cand_dt is not None and base_dt is not None:
+        return cand_dt > base_dt
+    cand_s = str(candidate or "").strip()
+    base_s = str(baseline or "").strip()
+    if not cand_s:
+        return False
+    if not base_s:
+        return True
+    return cand_s > base_s
+
+
 def _format_local_tag_time(iso_str: str) -> str:
     """Format timestamp concisely like Mockup Screen 4 (`Sat · 8:14`)."""
     try:
@@ -359,6 +387,8 @@ class LibraryStore:
         self._folder_configured: bool = False
         self._apply_books_folder_from_state()
         self.scan_library()
+        if self.config.library_path.is_file():
+            self.reconcile_remarkable_places()
 
     def _apply_books_folder_from_state(self) -> None:
         """Resolve active `books_dir` from env override, saved setting, legacy folder, or clean default.
@@ -1106,6 +1136,8 @@ class LibraryStore:
                     cur[key] = place[key]
             cur["updated_at"] = _utc_now()
             book["place"] = cur
+            book["remarkable_place"] = None
+            book.pop("remarkable_place_dismissed", None)
             if promote_reading and book.get("status") == "want_to_read":
                 book["status"] = "reading"
             self._save_library()
@@ -1113,12 +1145,20 @@ class LibraryStore:
                 self._write_note_unlocked(book)
             return self._public_book_summary(book)
 
-    def update_remarkable_place(self, book_id: str, rm_place: dict[str, Any] | None) -> dict[str, Any]:
+    def update_remarkable_place(
+        self,
+        book_id: str,
+        rm_place: dict[str, Any] | None,
+        *,
+        clear_dismiss: bool = False,
+    ) -> dict[str, Any]:
         """Hook for Part 2 reMarkable connector to report where the owner stopped on the device."""
         with self._lock:
             book = self._data["books"].get(book_id)
             if not book:
                 raise KeyError(f"Unknown book: {book_id}")
+            if clear_dismiss:
+                book.pop("remarkable_place_dismissed", None)
             if rm_place is None:
                 book["remarkable_place"] = None
             else:
@@ -1131,8 +1171,73 @@ class LibraryStore:
             self._save_library()
             return self._public_book_summary(book)
 
+    def dismiss_remarkable_place(
+        self,
+        book_id: str,
+        *,
+        page: int | None = None,
+        at: str | None = None,
+    ) -> dict[str, Any]:
+        """Clear the resume prompt and remember `(page, at)` so repeat polls will not resurface it."""
+        with self._lock:
+            book = self._data["books"].get(book_id)
+            if not book:
+                raise KeyError(f"Unknown book: {book_id}")
+            cur_rp = book.get("remarkable_place")
+            d_page = cur_rp.get("page") if isinstance(cur_rp, dict) and cur_rp.get("page") is not None else page
+            d_at = cur_rp.get("at") if isinstance(cur_rp, dict) and cur_rp.get("at") else at
+            if d_page is not None:
+                try:
+                    d_page = int(d_page)
+                except (TypeError, ValueError):
+                    pass
+                book["remarkable_place_dismissed"] = {
+                    "page": d_page,
+                    "at": str(d_at or ""),
+                }
+            book["remarkable_place"] = None
+            self._save_library()
+            return self._public_book_summary(book)
+
+    def reconcile_remarkable_places(self) -> int:
+        """Clear stale `remarkable_place` and off-device `tablet_page` across the library."""
+        with self._lock:
+            cleaned = 0
+            for book in (self._data.get("books") or {}).values():
+                if not isinstance(book, dict):
+                    continue
+                rm = book.get("remarkable")
+                on_rm = bool(isinstance(rm, dict) and rm.get("on_remarkable"))
+                rp = book.get("remarkable_place")
+                book_dirty = False
+                if isinstance(rp, dict):
+                    local_place = book.get("place") if isinstance(book.get("place"), dict) else None
+                    dismissed = book.get("remarkable_place_dismissed") if isinstance(book.get("remarkable_place_dismissed"), dict) else None
+                    stale = False
+                    if not on_rm:
+                        stale = True
+                    elif local_place is not None:
+                        if local_place.get("para_id") and local_place.get("para_id") == rp.get("para_id"):
+                            stale = True
+                        elif local_place.get("updated_at") and not is_ts_strictly_newer(rp.get("at"), local_place.get("updated_at")):
+                            stale = True
+                    if not stale and dismissed is not None:
+                        if dismissed.get("page") == rp.get("page") and str(dismissed.get("at") or "") == str(rp.get("at") or ""):
+                            stale = True
+                    if stale:
+                        book["remarkable_place"] = None
+                        book_dirty = True
+                if not on_rm and isinstance(rm, dict) and rm.get("tablet_page") is not None:
+                    rm["tablet_page"] = None
+                    book_dirty = True
+                if book_dirty:
+                    cleaned += 1
+            if cleaned:
+                self._save_library()
+            return cleaned
+
     def update_book_remarkable_meta(self, book_id: str, patch: dict[str, Any]) -> dict[str, Any]:
-        """Store per-book reMarkable sync state (stage, on_remarkable, in_finished, errors, new count, fallback_page)."""
+        """Store per-book reMarkable sync state (stage, on_remarkable, in_finished, errors, new count, fallback_page, tablet_page)."""
         with self._lock:
             book = self._data["books"].get(book_id)
             if not book:
@@ -1144,6 +1249,7 @@ class LibraryStore:
                 "remarkable_doc_id",
                 "removed_from_remarkable",
                 "fallback_page",
+                "tablet_page",
                 "last_synced_at",
                 "device_model",
                 "state",

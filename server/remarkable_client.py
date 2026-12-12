@@ -21,6 +21,8 @@ import urllib.request
 from typing import Any
 from urllib.parse import quote, urlencode
 
+from store import _parse_iso_ts, is_ts_strictly_newer
+
 CONSUMER_ID = "reading"
 MIN_SERVICE_VERSION = 2
 _WORD_RE = re.compile(r"[a-z0-9]+", re.IGNORECASE)
@@ -38,6 +40,7 @@ _BOOK_META_KEYS = (
     "remarkable_doc_id",
     "removed_from_remarkable",
     "fallback_page",
+    "tablet_page",
     "last_synced_at",
     "device_model",
     "state",
@@ -464,31 +467,85 @@ class RemarkableClient:
 
             if remote_rev > 0:
                 self._last_rev = remote_rev
+            self.store.reconcile_remarkable_places()
             return {"ok": True, "revision": remote_rev, "updated_books": updated_books, "new_marks": new_marks_total}
         finally:
             self._pull_lock.release()
+
+    @staticmethod
+    def _should_accept_remote_place(book_rec: dict[str, Any], remote_place: dict[str, Any]) -> bool:
+        """Return True only when `remote_place` is genuinely newer, non-matching, and not dismissed."""
+        if not isinstance(remote_place, dict):
+            return False
+        if not remote_place.get("para_id") or remote_place.get("page") is None:
+            return False
+
+        dismissed = book_rec.get("remarkable_place_dismissed")
+        if isinstance(dismissed, dict):
+            if (
+                dismissed.get("page") == remote_place.get("page")
+                and str(dismissed.get("at") or "") == str(remote_place.get("at") or "")
+            ):
+                return False
+            d_dt = _parse_iso_ts(dismissed.get("at"))
+            r_dt = _parse_iso_ts(remote_place.get("at"))
+            if d_dt is not None and r_dt is not None and r_dt < d_dt:
+                return False
+
+        local_place = book_rec.get("place")
+        if isinstance(local_place, dict):
+            if local_place.get("para_id") and local_place.get("para_id") == remote_place.get("para_id"):
+                return False
+            if local_place.get("updated_at"):
+                if not is_ts_strictly_newer(remote_place.get("at"), local_place.get("updated_at")):
+                    return False
+
+        return True
 
     def _merge_doc(self, book_id: str, book_rec: dict[str, Any], doc: dict[str, Any]) -> tuple[bool, int]:
         changed = False
         new_marks = 0
         cur_rm = dict(book_rec.get("remarkable") or {})
+        on_dev = bool(doc.get("on_device")) and not bool(doc.get("removed_on_device"))
 
         # Finished state pushed from tablet (tag `finished` or moved into `Loam/Finished`)
         if doc.get("marked_finished") and book_rec.get("status") != "finished":
             self.store.set_status(book_id, "finished")
             changed = True
 
-        # Tablet reading place
+        # Tablet reading place: validate freshness, on-device state, and dismissal
         remote_place = doc.get("place")
         if isinstance(remote_place, dict) and remote_place.get("para_id") and remote_place.get("page") is not None:
-            cur_place = book_rec.get("remarkable_place") or {}
-            if (
-                cur_place.get("page") != remote_place.get("page")
-                or cur_place.get("para_id") != remote_place.get("para_id")
-                or cur_place.get("at") != remote_place.get("at")
-            ):
-                self.store.update_remarkable_place(book_id, remote_place)
+            if on_dev and self._should_accept_remote_place(book_rec, remote_place):
+                cur_place = book_rec.get("remarkable_place") or {}
+                if (
+                    cur_place.get("page") != remote_place.get("page")
+                    or cur_place.get("para_id") != remote_place.get("para_id")
+                    or cur_place.get("at") != remote_place.get("at")
+                ):
+                    self.store.update_remarkable_place(book_id, remote_place)
+                    changed = True
+            elif book_rec.get("remarkable_place") is not None:
+                self.store.update_remarkable_place(book_id, None)
                 changed = True
+        else:
+            cur_place = book_rec.get("remarkable_place")
+            if cur_place is not None:
+                # Preserve valid pre-v2 migrated tablet places only when the book is still
+                # on-device at that same `last_rm_page`, never pushed from Commonplace,
+                # and still passes freshness/dismissal checks.
+                last_pushed_at = str(doc.get("last_pushed_at") or "")
+                rm_page = doc.get("last_rm_page")
+                keep_legacy = (
+                    on_dev
+                    and not last_pushed_at
+                    and rm_page is not None
+                    and cur_place.get("page") == rm_page
+                    and self._should_accept_remote_place(book_rec, cur_place)
+                )
+                if not keep_legacy:
+                    self.store.update_remarkable_place(book_id, None)
+                    changed = True
 
         # Annotations (highlights, margin handwriting, inserted pages, page tags)
         remote_ann_rev = int(doc.get("annotations_revision") or 0)
@@ -569,14 +626,24 @@ class RemarkableClient:
         elif doc.get("error_code") == "typst_missing":
             err_text = "Typst isn't available on this server."
 
-        on_dev = bool(doc.get("on_device"))
+        on_dev_raw = bool(doc.get("on_device"))
+        on_dev_active = on_dev_raw and not bool(doc.get("removed_on_device"))
         in_fin = bool(doc.get("in_finished"))
-        state = doc.get("state") or ("in_finished" if in_fin else ("synced" if on_dev else "none"))
+        state = doc.get("state") or ("in_finished" if in_fin else ("synced" if on_dev_raw else "none"))
+        if not on_dev_active:
+            tablet_page = None
+        elif "tablet_page" in doc:
+            tablet_page = doc.get("tablet_page")
+        elif not doc.get("fallback_page") and doc.get("last_rm_page") is not None:
+            tablet_page = doc.get("last_rm_page")
+        else:
+            tablet_page = cur_rm.get("tablet_page")
         desired: dict[str, Any] = {
-            "on_remarkable": on_dev,
+            "on_remarkable": on_dev_raw,
             "remarkable_doc_id": doc.get("doc_id"),
             "removed_from_remarkable": bool(doc.get("removed_on_device")),
             "fallback_page": doc.get("fallback_page"),
+            "tablet_page": tablet_page,
             "last_synced_at": doc.get("last_synced_at") or cur_rm.get("last_synced_at"),
             "device_model": doc.get("device_model") or cur_rm.get("device_model"),
             "state": state,
@@ -595,6 +662,7 @@ class RemarkableClient:
             "remarkable_doc_id",
             "removed_from_remarkable",
             "fallback_page",
+            "tablet_page",
             "device_model",
             "state",
             "in_finished",
@@ -717,11 +785,13 @@ class RemarkableClient:
             "in_finished": False,
             "removed_from_remarkable": False,
             "fallback_page": None,
+            "tablet_page": None,
             "state_updated_at": _utc_now(),
             "error": None,
             "error_stage": None,
             "error_detail": None,
         })
+        self.store.update_remarkable_place(book_id, None, clear_dismiss=True)
         return 200, out
 
     def push_place_async(self, book_id: str, place: dict[str, Any] | None) -> None:
@@ -744,12 +814,23 @@ class RemarkableClient:
                     timeout=15,
                     base_override=base,
                 )
-                if code < 400 and out.get("ok") and not out.get("skipped"):
-                    fb = out.get("fallback_page")
+                if code < 400 and out.get("ok"):
                     rec = self.store.get_book_record(book_id) or {}
-                    cur_fb = (rec.get("remarkable") or {}).get("fallback_page")
-                    if cur_fb != fb:
-                        self.store.update_book_remarkable_meta(book_id, {"fallback_page": fb})
+                    cur_rm = rec.get("remarkable") or {}
+                    patch: dict[str, Any] = {}
+                    if not out.get("skipped"):
+                        fb = out.get("fallback_page")
+                        if cur_rm.get("fallback_page") != fb:
+                            patch["fallback_page"] = fb
+                        if out.get("mode") == "write":
+                            tp = out.get("tablet_page") if out.get("tablet_page") is not None else out.get("page")
+                            if tp is not None and cur_rm.get("tablet_page") != tp:
+                                patch["tablet_page"] = tp
+                    elif out.get("reason") == "same_page" and out.get("page") is not None:
+                        if not cur_rm.get("fallback_page") and cur_rm.get("tablet_page") != out.get("page"):
+                            patch["tablet_page"] = out.get("page")
+                    if patch:
+                        self.store.update_book_remarkable_meta(book_id, patch)
             except Exception:
                 pass
 

@@ -1,6 +1,6 @@
 [project]
 name = "loam-reading"
-version = "1.0.4"
+version = "1.0.5"
 description = "Commonplace: Loam reading library, walking audiobook player, sentence marks, and vault notes"
 requires-python = ">=3.11"
 dependencies = [
@@ -8,4 +8,5 @@ dependencies = [
     "lxml>=5.0",
     "pillow>=10.0",
     "pymupdf>=1.24",
+    "websockets>=14.0",
 ]
