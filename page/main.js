@@ -43,6 +43,13 @@ export function activate(loam) {
     }
   }
 
+  // When the owner puts "Continue reading" on Loam's own icon, open the app there.
+  loam.events?.on?.('app.shortcut', (detail) => {
+    if (detail?.shortcut !== 'reading.continue') return
+    detail.handled = true
+    location.assign(`${BASE}?shortcut=reading.continue`)
+  })
+
   window.addEventListener('message', onMessage)
   return () => {
     window.removeEventListener('message', onMessage)

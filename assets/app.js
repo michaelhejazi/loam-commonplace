@@ -5696,7 +5696,20 @@ async function boot() {
   } else if (params.get('share_error')) {
     showFlash('Could not add the shared file. Try Add book instead.', 4500)
   }
-  const openParam = params.get('book')
+  // App shortcut "Continue reading": the book in progress touched most recently.
+  // The parameter is removed so a reload never repeats it.
+  let continueId = null
+  if (params.get('shortcut') === 'reading.continue') {
+    const current = state.books
+      .filter((b) => b.status === 'reading')
+      .sort((a, b) => String(b.place?.updated_at || '').localeCompare(String(a.place?.updated_at || '')))[0]
+    continueId = current?.id || null
+    params.delete('shortcut')
+    const rest = params.toString()
+    history.replaceState(history.state, '', location.pathname + (rest ? `?${rest}` : '') + location.hash)
+    if (!continueId) showFlash('No book in progress yet. Pick one to start.', 4500)
+  }
+  const openParam = continueId || params.get('book')
   const viewParam = params.get('view') || 'listen'
   if (openParam) {
     await openBook(openParam, ['listen', 'text', 'note'].includes(viewParam) ? viewParam : 'listen')

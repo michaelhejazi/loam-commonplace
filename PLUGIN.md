@@ -1,7 +1,7 @@
 ---
 id: reading
 name: Commonplace
-version: 1.0.5
+version: 1.0.6
 author: Michael Hejazi
 api: 0
 kind: [app]
@@ -68,6 +68,12 @@ contributes:
         - .pdf
       redirect: /?added={book.id}
       error_redirect: /?share_error={error}
+  web.shortcut:
+    - id: continue
+      name: Continue reading
+      short_name: Continue
+      description: Open your current book where you left off
+      icon: assets/shortcut-continue.svg
 ---
 
 Listen to your EPUB and PDF library on walks, mark sentences from your phone or earbuds, record spoken notes anchored to the sentence that was playing, and keep every highlight and note in one vault note per book.
