@@ -299,15 +299,15 @@ test('createNoteVoice reads real loam-ui.dictation preferences live via Dictatio
     }
     if (url === '/x/dictation/transcribe') {
       const form = init.body
-      const polish = String(form.get('polish'))
+      const style = String(form.get('style'))
       const terms = JSON.parse(String(form.get('terms') || '[]'))
       const providerHeader = init.headers?.['x-speech-provider'] ?? null
-      transcribeRequests.push({ polish, terms, providerHeader })
+      transcribeRequests.push({ style, terms, providerHeader })
       const reply = transcribeRequests.length === 1
         ? 'Northstar pull insight.'
         : 'clarified'
       const body = { text: reply, biased: true }
-      if (polish && polish !== 'off') body.polish = { level: polish, ran: true }
+      if (style && style !== 'said') body.polish = { level: style, ran: true }
       return new Response(JSON.stringify(body), {
         status: 200,
         headers: { 'content-type': 'application/json' },
@@ -342,11 +342,12 @@ test('createNoteVoice reads real loam-ui.dictation preferences live via Dictatio
   try {
     await nv.refresh()
     assert.deepEqual(nv.backend(), { kind: 'dictation', mode: 'record', provider: 'google' })
-    assert.equal(nv.getPreferences().polish, 'full')
+    // A setting saved before Dictation 1.3 (`polish: 'full'`) reads as its new style.
+    assert.equal(nv.getPreferences().style, 'rewrite')
     assert.equal(nv.getPreferences().deviceId, 'usb-mic-7')
     assert.equal(nv.getPreferences().maxMinutes, 9)
 
-    // 1. Hold-to-speak uses deviceId='usb-mic-7', polish='full', vault markdown terms + book names
+    // 1. Hold-to-speak uses deviceId='usb-mic-7', style='rewrite', vault markdown terms + book names
     const started = await nv.startHold()
     assert.equal(started, true)
     await sleep(15)
@@ -354,7 +355,7 @@ test('createNoteVoice reads real loam-ui.dictation preferences live via Dictatio
     nv.stopHold()
     for (let i = 0; i < 40 && holdResults.length === 0; i += 1) await sleep(10)
     assert.deepEqual(holdResults, ['Northstar pull insight.'])
-    assert.equal(transcribeRequests[0].polish, 'full')
+    assert.equal(transcribeRequests[0].style, 'rewrite')
     assert.equal(transcribeRequests[0].providerHeader, 'google')
     assert.ok(transcribeRequests[0].terms.includes('Kowalski'), 'Must parse vault terms note markdown')
     assert.ok(transcribeRequests[0].terms.includes('Northstar'))
@@ -368,11 +369,11 @@ test('createNoteVoice reads real loam-ui.dictation preferences live via Dictatio
     // 2. Changing `loam-ui.dictation` live takes effect on next take without reload + OverconstrainedError falls back to default mic
     storage.setItem('loam-ui.dictation', JSON.stringify({
       mode: 'record',
-      polish: 'off',
+      style: 'said',
       deviceId: 'unplugged-mic',
       maxMinutes: 2,
     }))
-    assert.equal(nv.getPreferences().polish, 'off')
+    assert.equal(nv.getPreferences().style, 'said')
     failExactOnce = true
 
     // Sheet mic: tap to start, tap to stop, inserts at caret=8 ("Opening |sentence here.")
@@ -382,7 +383,7 @@ test('createNoteVoice reads real loam-ui.dictation preferences live via Dictatio
     assert.deepEqual(gumCalls[2], { audio: true }, 'Disconnected chosen mic falls back to system default')
     assert.equal(nv.toggleSheetMic(), true) // tap again to stop & keep
     for (let i = 0; i < 40 && sheetResults.length === 0; i += 1) await sleep(10)
-    assert.equal(transcribeRequests[1].polish, 'off')
+    assert.equal(transcribeRequests[1].style, 'said')
     assert.equal(sheetResults[0], 'Opening clarified sentence here.')
 
     // 3. Corrupted localStorage falls back cleanly to Dictation's own DICTATION_DEFAULTS
@@ -391,7 +392,7 @@ test('createNoteVoice reads real loam-ui.dictation preferences live via Dictatio
       mode: 'record',
       maxMinutes: 5,
       deviceId: null,
-      polish: 'light',
+      style: 'clean',
       terms: [],
     })
   } finally {
