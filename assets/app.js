@@ -596,6 +596,9 @@ const state = {
   bufferStats: null,
   markToast: null,
   chapterDrawerOpen: false,
+  drive: (() => { try { return localStorage.getItem('commonplace.drive') === '1' } catch { return false } })(),
+  jumpSheet: null, // { openCh: Set<number>, showFm: bool, pick: { unitIndex, title, chapterIdx, quote } | null }
+  jumpBack: null, // { unitIndex, time, label }
 
   // Playback engagement tracking (#6: don't flip to Reading on open)
   sessionPlayedS: 0,
@@ -2849,6 +2852,7 @@ async function openBook(bookId, view = 'listen', { chapterIndex = null } = {}) {
   state.waitingForNetwork = false
   state.selectedSentId = null
   state.chapterDrawerOpen = false
+  state.jumpSheet = null
   lastScrolledUnitIndex = -1
   lastMediaMetaKey = ''
   render()
@@ -2980,6 +2984,7 @@ async function switchView(nextView) {
   if (state.view === nextView) return
   state.view = nextView
   state.chapterDrawerOpen = false
+  state.jumpSheet = null
   if (nextView === 'text') {
     const ch = state.units[state.unitIndex]?.chapter_index ?? state.textChapterIndex ?? 0
     await loadTextChapter(ch)
@@ -3057,6 +3062,12 @@ function updateListenLiveHighlights() {
         stage.scrollTo({ top: Math.max(0, relTop - 24), behavior: 'smooth' })
       }
     }
+  }
+  const dq = document.querySelector('.drive-quote')
+  if (dq) {
+    const q = markTargetQuote()
+    const txt = q ? `“${q}”` : ''
+    if (dq.textContent !== txt) dq.textContent = txt
   }
   if (state.scrubbing) return
   const chProgress = computeChapterProgress()
@@ -3193,6 +3204,7 @@ const ICONS = {
   pause: (sz = 22) => svg('<rect x="6.2" y="4.5" width="4" height="15" rx="1.6" fill="currentColor" stroke="none"/><rect x="13.8" y="4.5" width="4" height="15" rx="1.6" fill="currentColor" stroke="none"/>', sz),
   prev: (sz = 22) => svg('<path d="M8.5 4.5L4 9l4.5 4.5"/><path d="M4 9h10a5.5 5.5 0 010 11h-4"/>', sz),
   next: (sz = 22) => svg('<path d="M15.5 4.5L20 9l-4.5 4.5"/><path d="M20 9H10a5.5 5.5 0 000 11h4"/>', sz),
+  car: (sz = 18) => svg('<path d="M5 16.5V12l1.8-4.6A2 2 0 018.7 6h6.6a2 2 0 011.9 1.4L19 12v4.5"/><path d="M4 16.5h16v1.8a1 1 0 01-1 1h-1.5a1 1 0 01-1-1v-.8h-9v.8a1 1 0 01-1 1H5a1 1 0 01-1-1z"/><path d="M5 12h14"/><circle cx="8" cy="14.4" r=".6" fill="currentColor"/><circle cx="16" cy="14.4" r=".6" fill="currentColor"/>', sz),
   bookmark: (sz = 18) => svg('<path d="M6.5 3.5h11a1 1 0 011 1v16l-6.5-4.2L5.5 20.5v-16a1 1 0 011-1z"/>', sz),
   search: () => svg('<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/>', 15),
   plus: () => svg('<path d="M12 5v14M5 12h14"/>', 15),
@@ -3285,8 +3297,18 @@ function renderBookTopbar(activeView) {
       ),
     ),
     h('div', { class: 'book-topbar-right' },
+      activeView === 'listen'
+        ? h('button', {
+            class: `drive-toggle${state.drive ? ' on' : ''}`,
+            type: 'button',
+            'aria-pressed': String(state.drive),
+            title: state.drive ? 'Drive mode is on: tap for the normal player' : 'Drive mode: big buttons, no text',
+            'data-action': 'toggle-drive',
+            onclick: toggleDrive,
+          }, ICONS.car(18), h('span', { text: 'Drive' }))
+        : null,
       h('button', {
-        class: 'icon-btn',
+        class: `icon-btn${activeView === 'listen' ? ' topbar-voice' : ''}`,
         type: 'button',
         title: `Narration voice (${state.voice})`,
         'aria-label': `Narration voice: ${state.voice}`,
@@ -4083,6 +4105,253 @@ function renderBookSheet() {
 
 // ---------------- Listening View ----------------
 
+// ---------------- Drive mode & Jump to ----------------
+
+function toggleDrive() {
+  state.drive = !state.drive
+  try { localStorage.setItem('commonplace.drive', state.drive ? '1' : '0') } catch {}
+  render()
+}
+
+function unitText(u) {
+  if (!u) return ''
+  const t = (u.sentences || []).map((x) => x.text).join(' ').trim()
+  return t || String(u.spoken_text || '').trim()
+}
+
+function unitDurS(u) {
+  const ready = bufferMgr?.getReady(u.unit_index)
+  return ready?.duration_s || Number(u.est_duration_s) || 8
+}
+
+const NUM_WORDS = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen']
+const TENS_WORDS = { twenty: 20, thirty: 30, forty: 40, fifty: 50, sixty: 60 }
+function wordToNumber(w) {
+  const x = String(w || '').toLowerCase()
+  if (/^\d+$/.test(x)) return Number(x)
+  if (/^[ivxlc]+$/.test(x)) {
+    const v = { i: 1, v: 5, x: 10, l: 50, c: 100 }
+    let n = 0
+    for (let i = 0; i < x.length; i++) n += v[x[i]] < (v[x[i + 1]] || 0) ? -v[x[i]] : v[x[i]]
+    return n
+  }
+  const idx = NUM_WORDS.indexOf(x)
+  if (idx >= 0) return idx
+  const m = x.match(/^(twenty|thirty|forty|fifty|sixty)(?:[- ]?(one|two|three|four|five|six|seven|eight|nine))?$/)
+  if (m) return TENS_WORDS[m[1]] + (m[2] ? NUM_WORDS.indexOf(m[2]) : 0)
+  return null
+}
+
+// The chapter's own number when its title carries one ("Chapter Five", "Chapter 5", "5. …"), else null
+function chapterNumber(ch) {
+  const raw = String(ch?.title || '').trim()
+  const m = raw.match(/^(?:chapter|ch\.?)\s+([0-9]+|[ivxlc]+|[a-z]+(?:[- ][a-z]+)?)\b/i) || raw.match(/^([0-9]+)[.:)]\s/)
+  return m ? wordToNumber(m[1]) : null
+}
+
+function chapterDisplayTitle(ch) {
+  const raw = String(ch?.title || '').replace(/\s+/g, ' ').trim()
+  const stripped = raw.replace(/^(?:chapter|ch\.?)\s+[\w-]+\s*[:.–—-]\s*/i, '').trim()
+  return stripped || raw
+}
+
+// A chapter's length and its sections (the headings inside it, after the chapter's own title)
+function chapterOutline(chIdx) {
+  const units = state.units.filter((x) => x.chapter_index === chIdx)
+  const ch = state.chapters[chIdx]
+  if (!units.length) return { durS: 0, sections: [] }
+  const firstProseAfter = (pos) => {
+    for (let i = pos; i < units.length; i++) {
+      const k = units[i].kind
+      if (k !== 'heading' && k !== 'figure' && k !== 'table') {
+        const first = (units[i].sentences || [])[0]
+        return first?.text || unitText(units[i])
+      }
+    }
+    return ''
+  }
+  const startIdx = ch?.first_text_unit_index ?? units[0].unit_index
+  const startPos = Math.max(0, units.findIndex((x) => x.unit_index === startIdx))
+  const sections = [{ title: 'Start of chapter', unitIndex: startIdx, offS: 0, quote: firstProseAfter(startPos), isStart: true }]
+  let t = 0
+  let seenProse = false
+  units.forEach((u, i) => {
+    if (u.kind === 'heading') {
+      if (seenProse) {
+        const title = unitText(u)
+        if (title) sections.push({ title, unitIndex: u.unit_index, offS: t, quote: firstProseAfter(i + 1) })
+      }
+    } else if (u.kind !== 'figure' && u.kind !== 'table') {
+      seenProse = true
+    }
+    t += unitDurS(u)
+  })
+  return { durS: t, sections }
+}
+
+function currentSectionOf(outline) {
+  let cur = null
+  for (const sec of outline.sections) if (sec.unitIndex <= state.unitIndex) cur = sec
+  return cur
+}
+
+// The sentence a tap on Mark would save right now
+function markTargetQuote() {
+  const cu = state.units[state.unitIndex]
+  if (!cu) return ''
+  const unitKind = cu.kind || 'paragraph'
+  const sents = currentSentences()
+  const id = resolveTargetSentence({
+    sentences: sents,
+    currentTime: state.currentTime,
+    unitKind,
+    heardPrevSentenceId:
+      unitKind === 'figure' || unitKind === 'table' ? state.lastHeardSentId : state.prevUnitHeardSentId,
+  })
+  if (!id) return ''
+  const inCur = sents.find((x) => x.id === id)
+  if (inCur) return inCur.text
+  for (let i = state.unitIndex - 1; i >= Math.max(0, state.unitIndex - 4); i--) {
+    const f = (state.units[i]?.sentences || []).find((x) => x.id === id)
+    if (f) return f.text
+  }
+  return ''
+}
+
+function openJumpSheet() {
+  const chIdx = state.units[state.unitIndex]?.chapter_index ?? 0
+  state.jumpSheet = { openCh: new Set([chIdx]), showFm: Boolean(state.chapters[chIdx]?.is_front_matter), pick: null }
+  render()
+  requestAnimationFrame(() => {
+    const el = document.querySelector('.jump-ch.cur')
+    if (el) el.scrollIntoView({ block: 'start' })
+  })
+}
+
+function restoreJumpScroll() {
+  const list = document.querySelector('.jump-list[data-restore-scroll]')
+  if (list) list.scrollTop = Number(list.dataset.restoreScroll) || 0
+  const sel = document.querySelector('.jump-sec.sel')
+  if (sel) sel.scrollIntoView({ block: 'nearest' })
+}
+
+function closeJumpSheet() {
+  state.jumpSheet = null
+  render()
+}
+
+let jumpBackTimer = null
+function confirmJump() {
+  const pick = state.jumpSheet?.pick
+  if (!pick) return
+  state.jumpBack = { unitIndex: state.unitIndex, time: state.currentTime || 0 }
+  state.jumpSheet = null
+  clearTimeout(jumpBackTimer)
+  jumpBackTimer = setTimeout(() => { state.jumpBack = null; render() }, 10000)
+  loadUnit(pick.unitIndex, { autoplay: state.playing, seekTime: 0 })
+  render()
+}
+
+function jumpBackToWhereIWas() {
+  const jb = state.jumpBack
+  if (!jb) return
+  state.jumpBack = null
+  clearTimeout(jumpBackTimer)
+  loadUnit(jb.unitIndex, { autoplay: state.playing, seekTime: jb.time })
+  render()
+}
+
+function renderJumpSheet() {
+  const js = state.jumpSheet
+  if (!js || state.view !== 'listen' || !state.book) return null
+  const curCh = state.units[state.unitIndex]?.chapter_index ?? 0
+  const fmCount = state.chapters.filter((c) => c.is_front_matter).length
+  const numbered = state.chapters.filter((c) => !c.is_front_matter && chapterNumber(c) != null).length
+  const bodyCount = numbered || state.chapters.filter((c) => !c.is_front_matter).length
+  const prevScroll = document.querySelector('.jump-list')?.scrollTop
+  const rows = []
+  for (const c of state.chapters) {
+    const bodyNo = c.is_front_matter ? null : chapterNumber(c)
+    if (c.is_front_matter && !js.showFm) continue
+    const outline = chapterOutline(c.index)
+    if (!outline.sections.length) continue
+    const isCur = c.index === curCh
+    const isOpen = js.openCh.has(c.index)
+    const here = isCur ? currentSectionOf(outline) : null
+    rows.push(h('div', { class: `jump-ch${isCur ? ' cur' : ''}${isOpen ? ' open' : ''}${c.is_front_matter ? ' is-fm' : ''}`, 'data-ch-index': String(c.index) },
+      h('button', {
+        class: 'jump-ch-row',
+        type: 'button',
+        'aria-expanded': String(isOpen),
+        onclick: () => {
+          if (js.openCh.has(c.index)) js.openCh.delete(c.index)
+          else js.openCh.add(c.index)
+          render()
+        },
+      },
+        h('span', { class: 'jump-ch-n', text: bodyNo != null ? String(bodyNo) : '' }),
+        h('span', { class: 'jump-ch-title', text: c.is_front_matter ? c.title : chapterDisplayTitle(c) }),
+        h('span', { class: 'jump-ch-dur', text: fmtDurationBrief(outline.durS) }),
+        h('span', { class: 'jump-ch-chev' }, ICONS.chevronDown(16)),
+      ),
+      isOpen
+        ? h('div', { class: 'jump-secs' },
+            ...outline.sections.map((sec) => {
+              const isHere = here && sec.unitIndex === here.unitIndex
+              const isPick = js.pick && js.pick.unitIndex === sec.unitIndex
+              return h('button', {
+                class: `jump-sec${isHere ? ' here' : ''}${isPick ? ' sel' : ''}`,
+                type: 'button',
+                onclick: () => {
+                  js.pick = { unitIndex: sec.unitIndex, title: sec.isStart ? (c.is_front_matter ? c.title : chapterDisplayTitle(c)) : sec.title, kicker: sec.isStart ? (bodyNo != null ? `Chapter ${bodyNo}` : '') : (bodyNo != null ? `Chapter ${bodyNo} · ${chapterDisplayTitle(c)}` : (c.is_front_matter ? c.title : chapterDisplayTitle(c))), quote: sec.quote }
+                  render()
+                },
+              },
+                h('span', { class: 'jump-sec-title' }, sec.title, isHere ? h('em', { text: ' · you are here' }) : null),
+                h('span', { class: 'jump-sec-dur', text: fmtClock(sec.offS) }),
+              )
+            }),
+          )
+        : null,
+    ))
+  }
+  return h('div', { class: 'jump-scrim', onclick: (e) => { if (e.target === e.currentTarget) closeJumpSheet() } },
+    h('section', { class: 'jump-sheet', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Jump to' },
+      h('div', { class: 'jump-head' },
+        h('div', {},
+          h('h2', { text: 'Jump to' }),
+          h('p', { text: `${bookTitle(state.book)} · ${bodyCount} chapters` }),
+        ),
+        h('button', { class: 'jump-close', type: 'button', 'aria-label': 'Close', onclick: closeJumpSheet }, ICONS.close(18)),
+      ),
+      h('div', {
+        class: 'jump-list',
+        'data-restore-scroll': prevScroll != null ? String(prevScroll) : null,
+      },
+        fmCount
+          ? h('button', {
+              class: 'jump-fm-toggle',
+              type: 'button',
+              onclick: () => { js.showFm = !js.showFm; render() },
+            }, h('span', { text: js.showFm ? 'Hide front and back matter' : 'Front and back matter' }), h('span', { text: js.showFm ? '' : `${fmCount}` }))
+          : null,
+        ...rows,
+      ),
+      js.pick
+        ? h('div', { class: 'jump-confirm', role: 'group', 'aria-label': 'Listen from here?' },
+            js.pick.kicker ? h('div', { class: 'jump-confirm-k', text: js.pick.kicker }) : null,
+            h('div', { class: 'jump-confirm-t', text: js.pick.title }),
+            js.pick.quote ? h('div', { class: 'jump-confirm-q', text: `“${js.pick.quote}”` }) : null,
+            h('div', { class: 'jump-confirm-btns' },
+              h('button', { class: 'jump-cancel', type: 'button', text: 'Cancel', onclick: () => { js.pick = null; render() } }),
+              h('button', { class: 'jump-yes', type: 'button', 'data-action': 'listen-from-here', onclick: confirmJump }, ICONS.play(18), h('span', { text: 'Listen from here' })),
+            ),
+          )
+        : null,
+    ),
+  )
+}
+
 function renderListen() {
   const b = state.book
   const u = state.units[state.unitIndex]
@@ -4399,23 +4668,69 @@ function renderListen() {
     ),
   )
 
-  return h('div', { class: 'listen-shell' },
+  const outline = chapterOutline(chIdx)
+  const curSec = currentSectionOf(outline)
+  const whereCard = h('button', {
+    class: 'where-card',
+    type: 'button',
+    'data-action': 'open-jump',
+    'aria-label': `${ch?.title || chShort}. Jump to another chapter or section`,
+    onclick: openJumpSheet,
+  },
+    h('span', { class: 'where-text' },
+      h('span', { class: 'where-k', text: `${chShort}${chProg.remainS ? ` · ${fmtDurationBrief(chProg.remainS)} left` : ''}` }),
+      h('span', { class: 'where-t', text: chapterDisplayTitle(ch) || chShort }),
+      curSec && !curSec.isStart ? h('span', { class: 'where-s', 'data-where-section': '', text: curSec.title }) : null,
+    ),
+    h('span', { class: 'where-go' }, ICONS.list(16), h('span', { text: 'Jump to' })),
+  )
+
+  const jumpBackNode = state.jumpBack
+    ? h('div', { class: 'jump-back-toast', role: 'status' },
+        h('span', { text: 'Jumped' }),
+        h('button', { type: 'button', 'data-action': 'jump-back', onclick: jumpBackToWhereIWas, text: 'Back to where you were' }),
+      )
+    : null
+
+  if (state.drive) speakBtn.classList.add('drive-note')
+  const drivePad = state.drive
+    ? (() => {
+        const q = markTargetQuote()
+        return h('div', { class: 'drive-pad' },
+          h('button', {
+            class: `drive-mark${state.markToast ? ' is-active' : ''}`,
+            type: 'button',
+            'data-action': 'mark',
+            onclick: () => triggerMark({ via: 'button' }),
+          },
+            h('span', { class: 'drive-mark-label' }, ICONS.bookmark(30), h('span', { text: 'Mark' })),
+            h('span', { class: 'drive-mark-foot' },
+              h('span', { class: 'drive-mark-hint', text: state.markToast ? markSubLabel : 'Saves the sentence you just heard:' }),
+              h('span', { class: 'drive-quote', text: q ? `“${q}”` : '' }),
+            ),
+          ),
+          speakBtn,
+        )
+      })()
+    : null
+
+  return h('div', { class: `listen-shell${state.drive ? ' is-drive' : ''}` },
     renderBookTopbar('listen'),
     h('div', { class: 'listen-workspace' },
       renderDesktopChapterRail(chIdx, (c) => {
         loadUnit(c.first_text_unit_index ?? c.first_unit_index ?? 0, { autoplay: state.playing, seekTime: 0 })
       }),
       h('div', { class: 'listen-main' },
-        h('div', { class: 'listen-phone-book' },
-          h('h1', { class: 'listen-book-title', text: bookTitle(b) }),
-          bookAuthor(b) ? h('div', { class: 'listen-book-author', text: bookAuthor(b) }) : null,
-        ),
+        whereCard,
         rmBanner,
-        h('main', { class: 'listen-stage', 'aria-live': 'off' },
-          h('div', { class: 'listen-column' }, ...stageItems),
-        ),
+        state.drive
+          ? drivePad
+          : h('main', { class: 'listen-stage', 'aria-live': 'off' },
+              h('div', { class: 'listen-column' }, ...stageItems),
+            ),
         markToastNode,
         noteToastNode,
+        jumpBackNode,
         h('section', { class: `player-console${state.playing ? ' is-playing' : ''}${isSpeechMissing() ? ' is-no-key' : ''}`, 'aria-label': 'Audio player' },
           h('div', { class: 'player-inner' },
             isSpeechMissing()
@@ -4460,6 +4775,12 @@ function renderListen() {
               ),
               progBar,
             ),
+            state.drive
+              ? h('div', { class: 'drive-meta' },
+                  h('button', { class: 'rate-btn', type: 'button', 'aria-label': `Playback speed ${state.rate}x`, 'data-action': 'cycle-rate', onclick: cycleRate }, `${state.rate}×`),
+                  h('button', { class: 'voice-btn', type: 'button', 'aria-label': `Narration voice: ${state.voice}`, 'data-action': 'open-voice', onclick: openVoiceSheet }, ICONS.voice(15), h('span', { text: state.voice || 'Voice' })),
+                )
+              : null,
             h('div', { class: 'transport' },
               h('button', {
                 class: 'rate-btn',
@@ -4492,7 +4813,7 @@ function renderListen() {
                 onclick: openVoiceSheet,
               }, ICONS.voice(15), h('span', { text: state.voice || 'Voice' })),
             ),
-            h('div', { class: 'big-dock' },
+            state.drive ? null : h('div', { class: 'big-dock' },
               h('button', {
                 class: `big-btn mark-btn${state.markToast ? ' is-active' : ''}`,
                 type: 'button',
@@ -5535,6 +5856,7 @@ function render({ force = false } = {}) {
     renderVoiceSheet(),
     renderFolderSheet(),
     renderChapterDrawer(),
+    renderJumpSheet(),
     renderMarginModal(),
     state.dragOver
       ? h('div', { class: 'drop-overlay' },
@@ -5548,6 +5870,7 @@ function render({ force = false } = {}) {
   ].filter(Boolean)
 
   root.replaceChildren(...nodes)
+  restoreJumpScroll()
 
   if (voiceScrollTop !== null) {
     const vScroll = root.querySelector('.voice-sheet-scroll:not(.folder-sheet-scroll)')
@@ -5612,6 +5935,7 @@ window.addEventListener('keydown', (e) => {
     if (state.cardMenuBookId) { state.cardMenuBookId = null; render(); return }
     if (state.marginModal) { state.marginModal = null; render(); return }
     if (state.chapterDrawerOpen) { state.chapterDrawerOpen = false; render(); return }
+    if (state.jumpSheet) { if (state.jumpSheet.pick) state.jumpSheet.pick = null; else state.jumpSheet = null; render(); return }
     if (state.bookSheet) { closeBookSheet(); return }
     if (state.noteToast) { dismissNoteToast(); return }
     if (state.selectedSentId) { state.selectedSentId = null; render(); return }

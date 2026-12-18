@@ -1,7 +1,7 @@
 ---
 id: reading
 name: Commonplace
-version: 1.0.7
+version: 1.1.0
 author: Michael Hejazi
 api: 0
 kind: [app]
