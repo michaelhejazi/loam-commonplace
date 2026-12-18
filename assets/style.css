@@ -4842,3 +4842,42 @@ summary:focus-visible,
 .jump-confirm-btns button { flex: 1; height: 56px; border-radius: 18px; font-size: 16.5px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
 .jump-cancel { background: var(--r-subtle); color: var(--r-ink); }
 .jump-yes { background: var(--r-rust-btn); color: var(--r-rust-ink); }
+
+/* ================= 1.2.0: the book's name on Listen; Drive notes by tap ================= */
+.where-book {
+  font: italic 400 13.5px/1.25 var(--font-serif);
+  color: var(--r-ink-2);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.where-text .where-k { margin-top: 2px; }
+
+.drive-rec {
+  flex: 1.35;
+  min-height: 0;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 20px 22px 18px;
+  border-radius: 28px;
+  background: var(--r-elevated);
+  border: 1px solid var(--r-rule);
+  color: var(--r-ink);
+}
+.drive-rec-label { display: inline-flex; align-items: center; gap: 12px; font-size: 28px; font-weight: 700; letter-spacing: -0.01em; }
+.drive-rec-dot { width: 14px; height: 14px; border-radius: 50%; background: var(--r-rec); animation: drive-rec-pulse 1.2s ease-in-out infinite; }
+@keyframes drive-rec-pulse { 50% { opacity: 0.35; transform: scale(0.8); } }
+.drive-rec .drive-quote { color: var(--r-ink-2); }
+.drive-rec .drive-mark-foot { padding-right: 96px; }
+.drive-rec-discard {
+  position: absolute; bottom: 16px; right: 16px;
+  height: 40px; padding: 0 16px;
+  border-radius: var(--r-rad-pill);
+  background: var(--r-subtle);
+  color: var(--r-ink-2);
+  font-size: 14px; font-weight: 600;
+}
+.drive-pad.is-recording .big-btn.drive-note { flex: 1.1; }
+.big-btn.drive-note.recording .big-btn-label { font-size: 30px; }
+.big-btn.drive-note.recording small { color: rgba(255, 255, 255, 0.88); font-size: 15px; }

@@ -1889,6 +1889,15 @@ function stopHoldToSpeak() {
   render()
 }
 
+// Drive: one tap starts a spoken note (audio pauses), one tap ends it, saves it and resumes.
+function driveNoteTap() {
+  if (state.transcribing) return
+  if (state.recording) { stopHoldToSpeak(); return }
+  if (!noteVoice.isAvailable()) { openNoteSheet({ fromPlayer: true }); return }
+  try { navigator.vibrate?.(20) } catch {}
+  startHoldToSpeak({ anchor: resolveNoteAnchor() })
+}
+
 function cancelHoldToSpeak() {
   noteVoice.cancelHold()
   state.recording = false
@@ -4575,12 +4584,18 @@ function renderListen() {
     onpointerdown: (e) => {
       if (e.pointerType === 'mouse' && e.button !== 0) return
       e.preventDefault()
+      if (state.drive) return
       if (state.recording || state.transcribing) return
       if (notePress.down({ pointerId: e.pointerId, button: e.button, pointerType: e.pointerType })) {
         attachNoteWindowPointerListeners(e.pointerId)
       }
     },
     onclick: (e) => {
+      if (state.drive) {
+        e.preventDefault()
+        driveNoteTap()
+        return
+      }
       if (state.recording || state.transcribing) {
         e.preventDefault()
         return
@@ -4591,18 +4606,30 @@ function renderListen() {
     onkeydown: (e) => {
       if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) {
         e.preventDefault()
-        if (state.recording) stopHoldToSpeak()
+        if (state.drive) driveNoteTap()
+        else if (state.recording) stopHoldToSpeak()
         else if (!state.transcribing) openNoteSheet({ fromPlayer: true })
       }
     },
   },
-    state.recording
+    state.recording && state.drive
+      ? [
+          h('div', { class: 'wave', 'aria-hidden': 'true' }, ...state.waveLevels.map((lv) => h('i', { style: { height: `${lv}px` } }))),
+          h('span', { class: 'big-btn-label', text: 'End note' }),
+          h('small', { text: 'and keep listening' }),
+        ]
+      : state.recording
       ? [
           h('div', { class: 'wave', 'aria-hidden': 'true' }, ...state.waveLevels.map((lv) => h('i', { style: { height: `${lv}px` } }))),
           h('small', { text: 'let go to save' }),
         ]
       : state.transcribing
-        ? [h('span', { class: 'big-btn-label', text: 'Transcribing…' }), h('small', { text: 'anchoring to sentence' })]
+        ? [h('span', { class: 'big-btn-label', text: state.drive ? 'Saving note…' : 'Transcribing…' }), h('small', { text: state.drive ? 'listening resumes' : 'anchoring to sentence' })]
+        : state.drive
+          ? [
+              h('span', { class: 'big-btn-label' }, ICONS.pen(16), h('span', { text: 'Note' })),
+              h('small', { text: hasVoice ? 'tap and speak' : 'tap to write' }),
+            ]
         : [
             h('span', { class: 'big-btn-label' },
               ICONS.pen(16),
@@ -4674,12 +4701,13 @@ function renderListen() {
     class: 'where-card',
     type: 'button',
     'data-action': 'open-jump',
-    'aria-label': `${ch?.title || chShort}. Jump to another chapter or section`,
+    'aria-label': `${bookTitle(b)}, ${ch?.title || chShort}. Jump to another chapter or section`,
     onclick: openJumpSheet,
   },
     h('span', { class: 'where-text' },
-      h('span', { class: 'where-k', text: `${chShort}${chProg.remainS ? ` · ${fmtDurationBrief(chProg.remainS)} left` : ''}` }),
+      h('span', { class: 'where-book', text: bookTitle(b) }),
       h('span', { class: 'where-t', text: chapterDisplayTitle(ch) || chShort }),
+      h('span', { class: 'where-k', text: `${chShort}${chProg.remainS ? ` · ${fmtDurationBrief(chProg.remainS)} left` : ''}` }),
       curSec && !curSec.isStart ? h('span', { class: 'where-s', 'data-where-section': '', text: curSec.title }) : null,
     ),
     h('span', { class: 'where-go' }, ICONS.list(16), h('span', { text: 'Jump to' })),
@@ -4696,6 +4724,22 @@ function renderListen() {
   const drivePad = state.drive
     ? (() => {
         const q = markTargetQuote()
+        if (state.recording || state.transcribing) {
+          const aq = state.recordAnchor?.quote || q
+          return h('div', { class: 'drive-pad is-recording' },
+            h('div', { class: 'drive-rec', role: 'status' },
+              h('span', { class: 'drive-rec-label' }, h('i', { class: 'drive-rec-dot', 'aria-hidden': 'true' }), h('span', { text: state.recording ? 'Speak your note' : 'Saving your note' })),
+              h('span', { class: 'drive-mark-foot' },
+                h('span', { class: 'drive-mark-hint', text: 'On the sentence:' }),
+                h('span', { class: 'drive-quote', text: aq ? `“${aq}”` : '' }),
+              ),
+              state.recording
+                ? h('button', { class: 'drive-rec-discard', type: 'button', 'data-action': 'discard-note', onclick: cancelHoldToSpeak, text: 'Discard' })
+                : null,
+            ),
+            speakBtn,
+          )
+        }
         return h('div', { class: 'drive-pad' },
           h('button', {
             class: `drive-mark${state.markToast ? ' is-active' : ''}`,
