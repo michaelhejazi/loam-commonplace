@@ -1890,11 +1890,30 @@ function stopHoldToSpeak() {
 }
 
 // Drive: one tap starts a spoken note (audio pauses), one tap ends it, saves it and resumes.
+let driveRecAt = 0
+let driveRecTimer = null
+function driveRecSeconds() {
+  return driveRecAt ? Math.max(0, (Date.now() - driveRecAt) / 1000) : 0
+}
 function driveNoteTap() {
   if (state.transcribing) return
-  if (state.recording) { stopHoldToSpeak(); return }
+  if (state.recording) {
+    try { navigator.vibrate?.([20, 40, 20]) } catch {}
+    stopHoldToSpeak()
+    return
+  }
   if (!noteVoice.isAvailable()) { openNoteSheet({ fromPlayer: true }); return }
   try { navigator.vibrate?.(20) } catch {}
+  driveRecAt = Date.now()
+  clearInterval(driveRecTimer)
+  driveRecTimer = setInterval(() => {
+    const el = document.querySelector('[data-rec-clock]')
+    if (!state.recording || !el) {
+      if (!state.recording) { clearInterval(driveRecTimer); driveRecTimer = null }
+      return
+    }
+    el.textContent = fmtClock(driveRecSeconds())
+  }, 250)
   startHoldToSpeak({ anchor: resolveNoteAnchor() })
 }
 
@@ -3072,7 +3091,7 @@ function updateListenLiveHighlights() {
       }
     }
   }
-  const dq = document.querySelector('.drive-quote')
+  const dq = document.querySelector('.drive-mark .drive-quote')
   if (dq) {
     const q = markTargetQuote()
     const txt = q ? `“${q}”` : ''
@@ -3094,7 +3113,7 @@ function updateListenLiveHighlights() {
 }
 
 function updateWaveBarsOnly() {
-  const bars = document.querySelectorAll('.speak-btn .wave i')
+  const bars = document.querySelectorAll('.speak-btn .wave i, .drive-wave i')
   bars.forEach((b, i) => {
     b.style.height = `${state.waveLevels[i] || 10}px`
   })
@@ -3209,7 +3228,8 @@ const ICONS = {
   back: () => svg('<path d="M15 18l-6-6 6-6"/>', 18),
   chevronDown: (sz = 14) => svg('<path d="M6 9l6 6 6-6"/>', sz),
   chevronRight: (sz = 14) => svg('<path d="M9 18l6-6-6-6"/>', sz),
-  play: (sz = 22) => svg('<path d="M8.2 4.9v14.2c0 .8.9 1.3 1.6.9l11.2-7.1c.6-.4.6-1.3 0-1.7L9.8 4c-.7-.4-1.6.1-1.6.9z" fill="currentColor" stroke="none"/>', sz),
+  play: (sz = 22) => svg('<path d="M6.6 4.9v14.2c0 .8.9 1.3 1.6.9l11.2-7.1c.6-.4.6-1.3 0-1.7L8.2 4c-.7-.4-1.6.1-1.6.9z" fill="currentColor" stroke="none"/>', sz),
+  stop: (sz = 22) => svg('<rect x="6" y="6" width="12" height="12" rx="2.6" fill="currentColor" stroke="none"/>', sz),
   pause: (sz = 22) => svg('<rect x="6.2" y="4.5" width="4" height="15" rx="1.6" fill="currentColor" stroke="none"/><rect x="13.8" y="4.5" width="4" height="15" rx="1.6" fill="currentColor" stroke="none"/>', sz),
   prev: (sz = 22) => svg('<path d="M8.5 4.5L4 9l4.5 4.5"/><path d="M4 9h10a5.5 5.5 0 010 11h-4"/>', sz),
   next: (sz = 22) => svg('<path d="M15.5 4.5L20 9l-4.5 4.5"/><path d="M20 9H10a5.5 5.5 0 000 11h4"/>', sz),
@@ -4614,9 +4634,9 @@ function renderListen() {
   },
     state.recording && state.drive
       ? [
-          h('div', { class: 'wave', 'aria-hidden': 'true' }, ...state.waveLevels.map((lv) => h('i', { style: { height: `${lv}px` } }))),
-          h('span', { class: 'big-btn-label', text: 'End note' }),
-          h('small', { text: 'and keep listening' }),
+          h('span', { class: 'drive-chip is-stop', 'aria-hidden': 'true' }, ICONS.stop(34)),
+          h('span', { class: 'drive-tile-label', text: 'End note' }),
+          h('small', { class: 'drive-tile-hint', text: 'Saves it and keeps listening' }),
         ]
       : state.recording
       ? [
@@ -4624,15 +4644,22 @@ function renderListen() {
           h('small', { text: 'let go to save' }),
         ]
       : state.transcribing
-        ? [h('span', { class: 'big-btn-label', text: state.drive ? 'Saving note…' : 'Transcribing…' }), h('small', { text: state.drive ? 'listening resumes' : 'anchoring to sentence' })]
+        ? (state.drive
+            ? [
+                h('span', { class: 'drive-chip is-saving', 'aria-hidden': 'true' }, h('i', { class: 'drive-spin' })),
+                h('span', { class: 'drive-tile-label', text: 'Saving note' }),
+                h('small', { class: 'drive-tile-hint', text: 'The book carries on' }),
+              ]
+            : [h('span', { class: 'big-btn-label', text: 'Transcribing…' }), h('small', { text: 'anchoring to sentence' })])
         : state.drive
           ? [
-              h('span', { class: 'big-btn-label' }, ICONS.pen(16), h('span', { text: 'Note' })),
-              h('small', { text: hasVoice ? 'tap and speak' : 'tap to write' }),
+              h('span', { class: 'drive-chip', 'aria-hidden': 'true' }, hasVoice ? ICONS.mic(26) : ICONS.pen(24)),
+              h('span', { class: 'drive-tile-label', text: hasVoice ? 'Voice note' : 'Note' }),
+              h('small', { class: 'drive-tile-hint', text: hasVoice ? 'Tap and speak. The book pauses.' : 'Tap to write' }),
             ]
         : [
             h('span', { class: 'big-btn-label' },
-              ICONS.pen(16),
+              hasVoice ? ICONS.mic(17) : ICONS.pen(16),
               h('span', { text: 'Note' }),
               hasDraft ? h('i', { class: 'note-draft-dot', 'aria-hidden': 'true' }) : null,
             ),
@@ -4727,15 +4754,20 @@ function renderListen() {
         if (state.recording || state.transcribing) {
           const aq = state.recordAnchor?.quote || q
           return h('div', { class: 'drive-pad is-recording' },
-            h('div', { class: 'drive-rec', role: 'status' },
-              h('span', { class: 'drive-rec-label' }, h('i', { class: 'drive-rec-dot', 'aria-hidden': 'true' }), h('span', { text: state.recording ? 'Speak your note' : 'Saving your note' })),
-              h('span', { class: 'drive-mark-foot' },
-                h('span', { class: 'drive-mark-hint', text: 'On the sentence:' }),
+            h('div', { class: `drive-rec${state.recording ? '' : ' is-saving'}`, role: 'status' },
+              state.recording
+                ? h('button', { class: 'drive-rec-discard', type: 'button', 'data-action': 'discard-note', onclick: cancelHoldToSpeak }, ICONS.close(14), h('span', { text: 'Discard' }))
+                : null,
+              h('span', { class: 'drive-rec-head' },
+                h('i', { class: 'drive-rec-dot', 'aria-hidden': 'true' }),
+                h('span', { 'data-rec-clock': '', text: state.recording ? fmtClock(driveRecSeconds()) : 'Saved' }),
+              ),
+              h('div', { class: 'wave drive-wave', 'aria-hidden': 'true' }, ...state.waveLevels.map((lv) => h('i', { style: { height: `${lv}px` } }))),
+              h('span', { class: 'drive-tile-label', text: state.recording ? 'Speak your note' : 'Saving your note' }),
+              h('span', { class: 'drive-rec-on' },
+                h('span', { class: 'drive-tile-hint', text: 'On the sentence' }),
                 h('span', { class: 'drive-quote', text: aq ? `“${aq}”` : '' }),
               ),
-              state.recording
-                ? h('button', { class: 'drive-rec-discard', type: 'button', 'data-action': 'discard-note', onclick: cancelHoldToSpeak, text: 'Discard' })
-                : null,
             ),
             speakBtn,
           )
@@ -4747,9 +4779,10 @@ function renderListen() {
             'data-action': 'mark',
             onclick: () => triggerMark({ via: 'button' }),
           },
-            h('span', { class: 'drive-mark-label' }, ICONS.bookmark(30), h('span', { text: 'Mark' })),
+            h('span', { class: 'drive-chip', 'aria-hidden': 'true' }, ICONS.bookmark(26)),
+            h('span', { class: 'drive-tile-label', text: state.markToast ? 'Marked' : 'Mark' }),
             h('span', { class: 'drive-mark-foot' },
-              h('span', { class: 'drive-mark-hint', text: state.markToast ? markSubLabel : 'Saves the sentence you just heard:' }),
+              h('span', { class: 'drive-tile-hint', text: state.markToast ? markSubLabel : 'Saves the sentence you just heard' }),
               h('span', { class: 'drive-quote', text: q ? `“${q}”` : '' }),
             ),
           ),
@@ -4812,19 +4845,23 @@ function renderListen() {
                   h('i', { class: `buffer-dot${bufDisp.dot ? ` ${bufDisp.dot}` : ''}` }),
                   h('span', { class: 'buffer-text', text: bufDisp.text }),
                 ),
-                h('span', { class: 'prog-times' },
+                state.drive ? null : h('span', { class: 'prog-times' },
                   h('span', { class: 'prog-elapsed', 'data-clock': 'elapsed', text: fmtClock(chProg.elapsedS) }),
                   h('span', { class: 'prog-remain', 'data-clock': 'remain', text: `−${fmtClock(chProg.remainS)}` }),
                 ),
               ),
               progBar,
+              state.drive
+                ? h('div', { class: 'drive-times' },
+                    h('span', { class: 'drive-clock', 'data-clock': 'elapsed', text: fmtClock(chProg.elapsedS) }),
+                    h('span', { class: 'drive-meta' },
+                      h('button', { class: 'rate-btn', type: 'button', 'aria-label': `Playback speed ${state.rate}x`, 'data-action': 'cycle-rate', onclick: cycleRate }, `${state.rate}×`),
+                      h('button', { class: 'voice-btn', type: 'button', 'aria-label': `Narration voice: ${state.voice}`, 'data-action': 'open-voice', onclick: openVoiceSheet }, ICONS.voice(15), h('span', { text: state.voice || 'Voice' })),
+                    ),
+                    h('span', { class: 'drive-clock is-remain', 'data-clock': 'remain', text: `−${fmtClock(chProg.remainS)}` }),
+                  )
+                : null,
             ),
-            state.drive
-              ? h('div', { class: 'drive-meta' },
-                  h('button', { class: 'rate-btn', type: 'button', 'aria-label': `Playback speed ${state.rate}x`, 'data-action': 'cycle-rate', onclick: cycleRate }, `${state.rate}×`),
-                  h('button', { class: 'voice-btn', type: 'button', 'aria-label': `Narration voice: ${state.voice}`, 'data-action': 'open-voice', onclick: openVoiceSheet }, ICONS.voice(15), h('span', { text: state.voice || 'Voice' })),
-                )
-              : null,
             h('div', { class: 'transport' },
               h('button', {
                 class: 'rate-btn',

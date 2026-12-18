@@ -2318,8 +2318,6 @@ summary:focus-visible,
     0 8px 22px -6px color-mix(in srgb, var(--r-rust-btn) 70%, transparent);
   transition: transform 110ms cubic-bezier(.3,.7,.4,1.3), background 160ms ease, box-shadow 200ms ease;
 }
-.play-btn svg { transform: translateX(1px); }
-.player-console.is-playing .play-btn svg { transform: none; }
 .play-btn:hover { background: var(--r-rust-btn-hover); }
 .play-btn:active { transform: scale(0.93); }
 .play-btn:focus-visible { outline: 2px solid var(--r-rust-line); outline-offset: 3px; }
@@ -4851,33 +4849,162 @@ summary:focus-visible,
 }
 .where-text .where-k { margin-top: 2px; }
 
+
+/* ================= 1.2.1: Drive, one grammar for every tile ================= */
+/* Every tile: a round badge, a word, a line of help. Centred, so the eye and thumb find the middle. */
+.drive-pad { gap: 12px; padding-top: 12px; }
+.drive-mark,
+.big-btn.drive-note,
 .drive-rec {
-  flex: 1.35;
-  min-height: 0;
-  position: relative;
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 20px 22px 18px;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 0;
+  padding: 18px 22px;
   border-radius: 28px;
+}
+.drive-chip {
+  width: 56px; height: 56px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  display: grid; place-items: center;
+  margin-bottom: 12px;
+  background: var(--r-rust-soft);
+  color: var(--r-rust);
+}
+.drive-chip svg { display: block; stroke-width: 1.9; }
+.drive-tile-label {
+  font-family: var(--font-ui);
+  font-size: 27px;
+  font-weight: 700;
+  line-height: 1.1;
+  letter-spacing: -0.015em;
+}
+.drive-pad .drive-tile-hint,
+.drive-pad small.drive-tile-hint {
+  display: block;
+  margin-top: 6px;
+  font-size: 14px;
+  font-weight: 450;
+  line-height: 1.3;
+  color: var(--r-ink-3);
+  white-space: normal;
+}
+
+/* Mark: the rust tile, the sentence it will save under the word */
+.drive-mark { flex: 1.3; color: var(--r-rust-ink); }
+.drive-mark .drive-chip { background: rgba(255, 253, 249, 0.16); color: var(--r-rust-ink); box-shadow: inset 0 0 0 1px rgba(255, 253, 249, 0.22); }
+.drive-mark.is-active .drive-chip svg { fill: currentColor; }
+.drive-mark .drive-tile-hint { color: rgba(255, 253, 249, 0.78); margin-top: 0; }
+.drive-mark-foot {
+  display: flex; flex-direction: column; align-items: center; gap: 6px;
+  width: 100%;
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid rgba(255, 253, 249, 0.2);
+}
+.drive-quote {
+  max-width: 30ch;
+  font: italic 400 18px/1.4 var(--font-serif);
+  color: rgba(255, 253, 249, 0.96);
+  -webkit-line-clamp: 3;
+}
+.drive-quote:empty { display: none; }
+
+/* Voice note: the white tile, a rust microphone */
+.big-btn.drive-note { flex: 0.85; font-size: inherit; color: var(--r-ink); background: var(--r-elevated); }
+.big-btn.drive-note:active { background: var(--r-pressed); }
+
+/* Recording: the note tile turns into one red stop button */
+.drive-pad.is-recording .big-btn.drive-note { flex: 0.95; }
+.big-btn.drive-note.recording {
+  background: var(--r-rec);
+  color: #fff;
+  border-color: transparent;
+  box-shadow: 0 14px 30px -14px color-mix(in srgb, var(--r-rec) 85%, transparent);
+}
+.big-btn.drive-note.recording:active { background: color-mix(in srgb, var(--r-rec) 88%, #000); }
+.big-btn.drive-note.recording .drive-chip { background: #fff; color: var(--r-rec); width: 64px; height: 64px; }
+.big-btn.drive-note.recording .drive-tile-label { font-size: 30px; }
+.big-btn.drive-note.recording .drive-tile-hint { color: rgba(255, 255, 255, 0.86); }
+.drive-chip.is-saving { background: var(--r-subtle); }
+.drive-spin { width: 22px; height: 22px; border-radius: 50%; border: 2.5px solid var(--r-rule); border-top-color: var(--r-rust); animation: drive-spin 0.8s linear infinite; }
+@keyframes drive-spin { to { transform: rotate(360deg); } }
+
+/* The card above while you speak: time, your voice, the sentence it goes on */
+.drive-rec {
+  flex: 1.15;
+  min-height: 0;
+  position: relative;
   background: var(--r-elevated);
   border: 1px solid var(--r-rule);
   color: var(--r-ink);
 }
-.drive-rec-label { display: inline-flex; align-items: center; gap: 12px; font-size: 28px; font-weight: 700; letter-spacing: -0.01em; }
-.drive-rec-dot { width: 14px; height: 14px; border-radius: 50%; background: var(--r-rec); animation: drive-rec-pulse 1.2s ease-in-out infinite; }
-@keyframes drive-rec-pulse { 50% { opacity: 0.35; transform: scale(0.8); } }
-.drive-rec .drive-quote { color: var(--r-ink-2); }
-.drive-rec .drive-mark-foot { padding-right: 96px; }
+.drive-rec-head {
+  display: inline-flex; align-items: center; gap: 8px;
+  font: 600 15px/1 var(--font-ui);
+  color: var(--r-rec);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+}
+.drive-rec-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--r-rec); animation: drive-rec-pulse 1.2s ease-in-out infinite; }
+.drive-rec.is-saving .drive-rec-dot { animation: none; background: var(--r-ink-3); }
+.drive-rec.is-saving .drive-rec-head { color: var(--r-ink-3); }
+@keyframes drive-rec-pulse { 50% { opacity: 0.3; } }
+.drive-wave { height: 34px; margin: 14px 0 12px; gap: 5px; }
+.drive-wave i { width: 5px; background: var(--r-rec); border-radius: 3px; }
+.drive-rec.is-saving .drive-wave { opacity: 0.25; }
+.drive-rec .drive-tile-label { font-size: 24px; }
+.drive-rec-on {
+  display: flex; flex-direction: column; align-items: center; gap: 4px;
+  width: 100%; margin-top: 14px; padding-top: 12px;
+  border-top: 1px solid var(--r-rule);
+}
+.drive-rec-on .drive-tile-hint { margin-top: 0; font-size: 12.5px; }
+.drive-rec .drive-quote { color: var(--r-ink-2); font-size: 16.5px; -webkit-line-clamp: 2; }
 .drive-rec-discard {
-  position: absolute; bottom: 16px; right: 16px;
-  height: 40px; padding: 0 16px;
+  position: absolute; top: 12px; right: 12px;
+  display: inline-flex; align-items: center; gap: 6px;
+  height: 36px; padding: 0 14px 0 11px;
   border-radius: var(--r-rad-pill);
   background: var(--r-subtle);
   color: var(--r-ink-2);
-  font-size: 14px; font-weight: 600;
+  font-size: 13.5px; font-weight: 600;
 }
-.drive-pad.is-recording .big-btn.drive-note { flex: 1.1; }
-.big-btn.drive-note.recording .big-btn-label { font-size: 30px; }
-.big-btn.drive-note.recording small { color: rgba(255, 255, 255, 0.88); font-size: 15px; }
+.drive-rec-discard svg { display: block; }
+.drive-rec-discard:active { background: var(--r-pressed); }
+
+/* Time, speed and voice: one quiet row under the line */
+.drive-times {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  margin-top: 6px;
+}
+.drive-clock { font-size: 12.5px; font-weight: 500; color: var(--r-ink-3); font-variant-numeric: tabular-nums; }
+.drive-clock.is-remain { justify-self: end; }
+.drive-times .drive-meta { display: inline-flex; gap: 4px; margin: 0; }
+.drive-times .rate-btn, .drive-times .voice-btn { height: 34px; background: var(--r-subtle); color: var(--r-ink-2); }
+.listen-shell.is-drive .player-meta-row { min-height: 0; }
+.listen-shell.is-drive .prog-wrap { padding-top: 6px; }
+.listen-shell.is-drive .transport { padding-top: 6px; }
+
+/* Normal, phone: the time sits under the line, both ends, like any player */
+@media (max-width: 1023px) {
+  .listen-shell:not(.is-drive) .player-meta-row { order: 2; min-height: 22px; align-items: center; }
+  .listen-shell:not(.is-drive) .prog-times { flex: 1; justify-content: space-between; margin-left: 0; }
+  .listen-shell:not(.is-drive) .prog-elapsed { display: inline; }
+  .listen-shell:not(.is-drive) .prog-elapsed::after { content: none; }
+  .listen-shell:not(.is-drive) .big-btn.speak-btn .big-btn-label svg { color: var(--r-rust); }
+}
+@media (max-width: 1023px) {
+  .listen-shell:not(.is-drive) .transport { grid-template-columns: minmax(0, 1fr) auto auto auto minmax(0, 1fr); column-gap: 14px; }
+  .listen-shell:not(.is-drive) .big-btn.mark-btn { box-shadow: 0 8px 20px -12px color-mix(in srgb, var(--r-rust-btn) 80%, transparent); }
+}
+@media (max-width: 420px) {
+  .listen-shell:not(.is-drive) .transport .voice-btn svg { display: none; }
+  .listen-shell:not(.is-drive) .transport .voice-btn,
+  .listen-shell:not(.is-drive) .transport .rate-btn { padding: 0 8px; }
+}
