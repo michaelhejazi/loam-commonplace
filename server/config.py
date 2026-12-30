@@ -116,7 +116,7 @@ class Config:
         self.tts_model = (os.environ.get("READING_TTS_MODEL") or os.environ.get("SPEECH_TTS_MODEL") or "gemini-3.8-flash-tts").strip()
         self.tts_model_named = bool((os.environ.get("READING_TTS_MODEL") or os.environ.get("SPEECH_TTS_MODEL") or "").strip())
         self.text_model = (os.environ.get("READING_TEXT_MODEL") or "gemini-flash-latest").strip()
-        self.transcribe_model = (os.environ.get("READING_TRANSCRIBE_MODEL") or "gemini-3.5-transcribe").strip()
+        self.transcribe_model = (os.environ.get("READING_TRANSCRIBE_MODEL") or "gemini-transcribe-1").strip()
         self.openai_transcribe_model = (os.environ.get("READING_OPENAI_TRANSCRIBE_MODEL") or "gpt-transcribe").strip()
         self.ffmpeg_bin = (os.environ.get("READING_FFMPEG") or "ffmpeg").strip()
         self.tesseract_bin = (os.environ.get("READING_TESSERACT") or "tesseract").strip()

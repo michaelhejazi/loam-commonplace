@@ -1737,10 +1737,12 @@ class ReadingPluginTests(unittest.TestCase):
                 r_gm = transcribe_audio(cfg, b"\x1aE\xdf\xa3" + b"\x02" * 300, "audio/webm", ["Northstar", "Elena Vance"])
                 self.assertEqual(r_gm["status"], 200)
                 self.assertEqual(r_gm["provider"], "google")
+                self.assertEqual(r_gm["model"], "gemini-transcribe-1")
                 self.assertEqual(r_gm["text"], "Gemini fallback words.")
                 self.assertEqual(len(captured["gemini"]), 1)
                 g_key, g_body = captured["gemini"][0]
                 self.assertEqual(g_key, "gm-test-key")
+                self.assertEqual(g_body["model"], "gemini-transcribe-1")
                 self.assertEqual(g_body["generation_config"]["transcription_config"]["custom_vocabulary"], ["Northstar", "Elena Vance"])
             finally:
                 for k, v in saved_env.items():
