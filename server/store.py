@@ -71,6 +71,55 @@ STATUS_LABELS = {
 _USER_NOTES_MARKER = "<!-- reading:custom-notes -->"
 
 
+DEVICE_ORDER = ("paper_pro", "move", "rm2")
+REMARKABLE_LABELS = {
+    "paper_pro": "reMarkable Paper Pro",
+    "move": "reMarkable Move",
+    "rm2": "reMarkable 2",
+}
+# What Commonplace keeps for each tablet's copy of a book
+RM_COPY_KEYS = (
+    "on_remarkable",
+    "remarkable_doc_id",
+    "removed_from_remarkable",
+    "fallback_page",
+    "tablet_page",
+    "last_synced_at",
+    "device_model",
+    "state",
+    "in_finished",
+    "state_updated_at",
+    "error",
+    "error_stage",
+    "error_detail",
+    "annotations_revision",
+)
+
+
+def _device_rank(device: str) -> int:
+    return DEVICE_ORDER.index(device) if device in DEVICE_ORDER else len(DEVICE_ORDER)
+
+
+def _same_tablet_mark(
+    mark: dict[str, Any], external_id: str, kind: str, sent_id: str | None, text: str, ink_image: str | None
+) -> bool:
+    """Is this mark, read from one copy of a book, one already kept from another copy?
+    Ids look like `rm:<document>:<kind>:<page>[:<hash of what was drawn>]`."""
+    a = str(mark.get("external_id") or "").split(":")
+    b = external_id.split(":")
+    if len(a) < 4 or len(b) < 4 or a[0] != "rm" or b[0] != "rm" or a[1] == b[1] or a[2] != b[2]:
+        return False
+    if mark.get("kind") != kind:
+        return False
+    if b[2] in ("hl", "ptag"):
+        words = lambda t: re.findall(r"\w+", str(t or "").lower())
+        return mark.get("sent_id") == sent_id and words(mark.get("text")) == words(text)
+    if b[2] == "ink":
+        return a[-1] == b[-1]
+    drawn = lambda p: Path(str(p or "")).stem.rsplit("_", 1)[-1]
+    return a[3] == b[3] or bool(ink_image and drawn(mark.get("ink_image")) == drawn(ink_image))
+
+
 def _utc_now() -> str:
     return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -154,6 +203,12 @@ def _render_book_note(
     typed_count = sum(1 for m in marks if m.get("input") == "typed")
     rm_count = sum(1 for m in marks if m.get("source") == "remarkable")
 
+    # Page numbers differ between tablets, so a mark says which one once there are two
+    tablets = {str(m["device"]) for m in marks if m.get("source") == "remarkable" and m.get("device")}
+    tablets |= {
+        d for d, c in ((book.get("remarkable") or {}).get("copies") or {}).items() if c.get("remarkable_doc_id")
+    }
+
     rm_meta = book.get("remarkable") or {}
     removed_from_rm = bool(rm_meta.get("removed_from_remarkable"))
 
@@ -216,6 +271,8 @@ def _render_book_note(
 
         source = m.get("source") or "phone"
         source_label = "reMarkable" if source == "remarkable" else source
+        if source == "remarkable" and len(tablets) > 1 and m.get("device"):
+            source_label = REMARKABLE_LABELS.get(str(m["device"]), source_label)
         color = m.get("color") or ("green" if source == "remarkable" else "rust")
         hl_color = (m.get("highlight_color") or "").strip()
         kind = m.get("kind") or "mark"
@@ -774,7 +831,9 @@ class LibraryStore:
                 ch_t = self._lookup_cached_chapter_title(book["id"], int(place["chapter_index"]))
                 if ch_t:
                     place["chapter_title"] = ch_t
+        rm_copies = json.loads(json.dumps(self._rm_copies_unlocked(book)))
         rm_raw = dict(book.get("remarkable") or {})
+        rm_raw["copies"] = rm_copies
         rm_raw["on_remarkable"] = bool(rm_raw.get("on_remarkable"))
         raw_state = rm_raw.get("state")
         if raw_state not in ("none", "preparing", "sending", "removing", "synced", "in_finished", "failed"):
@@ -1145,6 +1204,24 @@ class LibraryStore:
                 self._write_note_unlocked(book)
             return self._public_book_summary(book)
 
+    def _where_in_book(self, book_id: str, para_id: Any) -> dict[str, Any]:
+        """Chapter and share of the book for a paragraph, measured as the app measures its own place."""
+        try:
+            bmap = self.get_book_map(book_id)
+        except (KeyError, OSError, ValueError):
+            return {}
+        units = bmap.get("units") or []
+        idx = next((i for i, u in enumerate(units) if para_id in (u.get("para_ids") or [])), None)
+        if idx is None:
+            return {}
+        ch = units[idx].get("chapter_index")
+        chapters = bmap.get("chapters") or []
+        return {
+            "chapter_index": ch,
+            "chapter_title": str((chapters[ch] if isinstance(ch, int) and ch < len(chapters) else {}).get("title") or ""),
+            "progress_pct": round(idx / max(1, len(units) - 1) * 100, 1),
+        }
+
     def update_remarkable_place(
         self,
         book_id: str,
@@ -1167,6 +1244,8 @@ class LibraryStore:
                     "para_id": rm_place.get("para_id"),
                     "first_line": normalize_whitespace(str(rm_place.get("first_line") or ""))[:200],
                     "at": rm_place.get("at") or _utc_now(),
+                    "device": rm_place.get("device"),
+                    **self._where_in_book(book_id, rm_place.get("para_id")),
                 }
             self._save_library()
             return self._public_book_summary(book)
@@ -1227,52 +1306,122 @@ class LibraryStore:
                     if stale:
                         book["remarkable_place"] = None
                         book_dirty = True
+                    elif "progress_pct" not in rp:
+                        where = self._where_in_book(str(book.get("id") or ""), rp.get("para_id"))
+                        rp.update(where or {"progress_pct": None})
+                        book_dirty = bool(where)
                 if not on_rm and isinstance(rm, dict) and rm.get("tablet_page") is not None:
                     rm["tablet_page"] = None
                     book_dirty = True
+                for copy in (rm.get("copies") or {}).values() if isinstance(rm, dict) else ():
+                    if not copy.get("on_remarkable") and copy.get("tablet_page") is not None:
+                        copy["tablet_page"] = None
+                        book_dirty = True
                 if book_dirty:
                     cleaned += 1
             if cleaned:
                 self._save_library()
             return cleaned
 
-    def update_book_remarkable_meta(self, book_id: str, patch: dict[str, Any]) -> dict[str, Any]:
-        """Store per-book reMarkable sync state (stage, on_remarkable, in_finished, errors, new count, fallback_page, tablet_page)."""
+    # -------- One copy per tablet --------
+
+    def default_remarkable_device(self) -> str:
+        """The first of the owner's tablets, for a service or a record that names none."""
+        with self._lock:
+            st = self._data.get("remarkable_status") or {}
+            devices = [d.get("id") for d in (st.get("devices") or []) if isinstance(d, dict) and d.get("id")]
+            return str((devices[0] if devices else st.get("device_model")) or "paper_pro")
+
+    def _rm_copies_unlocked(self, book: dict[str, Any]) -> dict[str, dict[str, Any]]:
+        """This book's copies by tablet. A record from before there was one per tablet becomes the first."""
+        rm = book.get("remarkable")
+        if not isinstance(rm, dict):
+            return {}
+        if isinstance(rm.get("copies"), dict):
+            return rm["copies"]
+        if not (rm.get("on_remarkable") or rm.get("remarkable_doc_id") or rm.get("removed_from_remarkable")
+                or rm.get("state") not in (None, "none")):
+            return {}
+        device = str(rm.get("device_model") or self.default_remarkable_device())
+        for m in book.get("marks") or []:
+            if m.get("source") == "remarkable" and not m.get("device"):
+                m["device"] = device
+        if isinstance(book.get("remarkable_place"), dict):
+            book["remarkable_place"].setdefault("device", device)
+        rm["copies"] = {device: {k: rm[k] for k in RM_COPY_KEYS if k in rm}}
+        return rm["copies"]
+
+    def remarkable_copies(self, book_id: str) -> dict[str, dict[str, Any]]:
+        with self._lock:
+            book = self._data["books"].get(book_id)
+            return json.loads(json.dumps(self._rm_copies_unlocked(book))) if book else {}
+
+    @staticmethod
+    def _sum_up_copies(rm: dict[str, Any]) -> None:
+        """The book-level fields speak for all copies: whichever needs a look first, else the one on a tablet."""
+        copies = [c for _d, c in sorted(rm.get("copies", {}).items(), key=lambda kv: _device_rank(kv[0]))]
+        on = [c for c in copies if c.get("on_remarkable")]
+        lead = (
+            next((c for c in copies if c.get("state") in ("preparing", "sending", "removing")), None)
+            or next((c for c in copies if c.get("state") == "failed"), None)
+            or next((c for c in on if not c.get("in_finished")), None)
+            or (on[0] if on else (copies[0] if copies else {}))
+        )
+        for k in RM_COPY_KEYS:
+            if k != "annotations_revision":
+                rm[k] = lead.get(k)
+        rm["on_remarkable"] = bool(on)
+        rm["removed_from_remarkable"] = not on and any(c.get("removed_from_remarkable") for c in copies)
+        rm["in_finished"] = bool(on) and all(c.get("in_finished") for c in on)
+        rm["state"] = lead.get("state") or "none"
+        rm["last_synced_at"] = max((str(c.get("last_synced_at") or "") for c in copies), default="") or None
+        page_of = next((c for c in on if c.get("tablet_page") or c.get("fallback_page")), None)
+        rm["tablet_page"] = page_of.get("tablet_page") if page_of else None
+        rm["fallback_page"] = page_of.get("fallback_page") if page_of else None
+
+    def drop_remarkable_copy(self, book_id: str, device: str) -> None:
+        """Forget one tablet's copy after the owner took it off; its marks stay."""
         with self._lock:
             book = self._data["books"].get(book_id)
             if not book:
                 raise KeyError(f"Unknown book: {book_id}")
-            cur = dict(book.get("remarkable") or {})
-            prev_removed = bool(cur.get("removed_from_remarkable"))
-            for key in (
-                "on_remarkable",
-                "remarkable_doc_id",
-                "removed_from_remarkable",
-                "fallback_page",
-                "tablet_page",
-                "last_synced_at",
-                "device_model",
-                "state",
-                "in_finished",
-                "state_updated_at",
-                "error",
-                "error_stage",
-                "error_detail",
-                "annotations_revision",
-            ):
-                if key in patch:
-                    cur[key] = patch[key]
+            self._rm_copies_unlocked(book).pop(device, None)
+            if isinstance(book.get("remarkable"), dict) and "copies" in book["remarkable"]:
+                self._sum_up_copies(book["remarkable"])
+            self._save_library()
+
+    def update_book_remarkable_meta(
+        self, book_id: str, patch: dict[str, Any], *, device: str | None = None
+    ) -> dict[str, Any]:
+        """Store reMarkable sync state for one tablet's copy (`device`), or the book-level new count."""
+        with self._lock:
+            book = self._data["books"].get(book_id)
+            if not book:
+                raise KeyError(f"Unknown book: {book_id}")
+            prev_removed = bool((book.get("remarkable") or {}).get("removed_from_remarkable"))
+            book.setdefault("remarkable", {})
+            if not isinstance(book["remarkable"], dict):
+                book["remarkable"] = {}
+            copies = self._rm_copies_unlocked(book)
+            cur = book["remarkable"]
+            fields = {k: patch[k] for k in RM_COPY_KEYS if k in patch}
+            if fields:
+                dev = device or str(patch.get("device_model") or "") or self.default_remarkable_device()
+                copy = copies.setdefault(dev, {})
+                copy.update(fields)
+                copy["device_model"] = dev
+                if "state" not in patch:
+                    # Keep derived state aligned when callers only patch on_remarkable/in_finished
+                    if copy.get("on_remarkable"):
+                        copy["state"] = "in_finished" if copy.get("in_finished") else "synced"
+                    elif copy.get("state") in ("synced", "in_finished"):
+                        copy["state"] = "none"
+                cur["copies"] = copies
+                self._sum_up_copies(cur)
             if "new_from_remarkable" in patch and patch["new_from_remarkable"] is not None:
                 cur["new_from_remarkable"] = max(0, int(patch["new_from_remarkable"]))
             if "new_from_remarkable_delta" in patch and patch["new_from_remarkable_delta"]:
                 cur["new_from_remarkable"] = max(0, int(cur.get("new_from_remarkable") or 0) + int(patch["new_from_remarkable_delta"]))
-            if "state" not in patch:
-                # Keep derived state aligned when callers only patch on_remarkable/in_finished
-                if cur.get("on_remarkable"):
-                    cur["state"] = "in_finished" if cur.get("in_finished") else "synced"
-                elif cur.get("state") in ("synced", "in_finished"):
-                    cur["state"] = "none"
-            book["remarkable"] = cur
             self._save_library()
             now_removed = bool(cur.get("removed_from_remarkable"))
             if now_removed != prev_removed and (self.note_path_for(book).is_file() or now_removed):
@@ -1285,7 +1434,7 @@ class LibraryStore:
     def set_remarkable_status(self, status_dict: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
             cur = dict(self._data.get("remarkable_status") or {})
-            for key in ("paired", "paused_since", "paused_reason", "paused_detail", "last_sync_at", "fallback_place_mode", "device_model"):
+            for key in ("paired", "paused_since", "paused_reason", "paused_detail", "last_sync_at", "fallback_place_mode", "device_model", "devices"):
                 if key in status_dict:
                     cur[key] = status_dict[key]
             cur["updated_at"] = _utc_now()
@@ -1545,6 +1694,8 @@ class LibraryStore:
         external_id: str | None = None,
         highlight_color: str | None = None,
         input_mode: str | None = None,
+        device: str | None = None,
+        joined_ids: list[str] | None = None,
     ) -> dict[str, Any]:
         if color not in VALID_COLORS:
             color = "green" if source == "remarkable" else "rust"
@@ -1561,7 +1712,27 @@ class LibraryStore:
         with self._lock:
             book = self._data["books"][book_id]
             marks = book.setdefault("marks", [])
+            if external_id and joined_ids:
+                self._join_marks_unlocked(book, external_id, joined_ids, anchor)
+                marks = book["marks"]
             if external_id:
+                twin = next((m for m in marks if external_id in (m.get("same_as") or [])), None)
+                if twin is None and not any(m.get("external_id") == external_id for m in marks):
+                    twin = next(
+                        (m for m in marks if _same_tablet_mark(m, external_id, valid_kind, anchor["sent_id"], clean_text, ink_image)),
+                        None,
+                    )
+                    if twin is not None:
+                        twin.setdefault("same_as", []).append(external_id)
+                        self._save_library()
+                if twin is not None:
+                    # Marked on two tablets, or carried over to a new copy: one mark in the note
+                    return {
+                        "mark": json.loads(json.dumps(twin)),
+                        "created": False,
+                        "note_path": self.note_vault_rel(book),
+                        "note_file": str(self.note_path_for(book)),
+                    }
                 existing = next((m for m in marks if m.get("external_id") == external_id), None)
                 if existing is not None:
                     existing["kind"] = valid_kind
@@ -1614,12 +1785,43 @@ class LibraryStore:
             }
             if clean_input is not None:
                 mark["input"] = clean_input
+            if device:
+                mark["device"] = device
             marks.append(mark)
             if book.get("status") == "want_to_read":
                 book["status"] = "reading"
             self._save_library()
             note_file = self._write_note_unlocked(book)
         return {"mark": mark, "created": True, "note_path": self.note_vault_rel(book), "note_file": str(note_file)}
+
+    @staticmethod
+    def _join_marks_unlocked(
+        book: dict[str, Any], external_id: str, joined_ids: list[str], anchor: dict[str, Any]
+    ) -> None:
+        """The tablet's lines kept as separate marks become the one highlight they are.
+        The first one stays, moved to the joined highlight's place in the book. A line
+        the owner has added words to is never dropped."""
+        ids = {external_id, *joined_ids}
+        family = [m for m in book["marks"] if m.get("external_id") in ids]
+        if not family:
+            return
+        own = lambda m: bool(m.get("user_edited") or m.get("spoken_text"))
+        keep = next((m for m in family if own(m)), None) or next(
+            (m for m in family if m.get("external_id") == external_id), family[0]
+        )
+        drop = [m for m in family if m is not keep and not own(m)]
+        for m in family:
+            if m is not keep and own(m):
+                m["external_id"] = None  # the owner's words stay, as a mark of their own
+        keep["external_id"] = external_id
+        for key in ("para_id", "para_index", "sent_id", "sent_index", "sent_ids", "scope",
+                    "chapter_index", "chapter_title", "paragraph_text"):
+            keep[key] = anchor[key]
+        same = [i for m in drop for i in (m.get("same_as") or [])]
+        if same:
+            keep["same_as"] = list(dict.fromkeys([*(keep.get("same_as") or []), *same]))
+        gone = {id(m) for m in drop}
+        book["marks"] = [m for m in book["marks"] if id(m) not in gone]
 
     def update_mark(
         self,
@@ -1819,13 +2021,19 @@ class LibraryStore:
                             break
         passage_hits: list[dict[str, Any]] = []
         if search_text:
-            # Search already-cached maps first, then parse matching books if needed
-            for b in self.list_books()[:limit]:
+            # Every book whose text has been read (its cached map), not only the first few
+            # in list order. A map is large, so it is parsed only when its raw text holds
+            # the phrase (plain-ASCII phrases only: other characters may be escaped in JSON).
+            prefilter = q.isascii() and '"' not in q and "\\" not in q
+            for b in self.list_books():
                 mp = self.map_path(b["id"])
                 if not mp.is_file():
                     continue
                 try:
-                    bmap = json.loads(mp.read_text(encoding="utf-8"))
+                    raw = mp.read_text(encoding="utf-8")
+                    if prefilter and q not in raw.lower():
+                        continue
+                    bmap = json.loads(raw)
                 except (OSError, ValueError):
                     continue
                 for p in bmap.get("paragraphs") or []:

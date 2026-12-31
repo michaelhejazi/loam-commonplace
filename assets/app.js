@@ -268,71 +268,106 @@ function isOnRemarkableFilter(b) {
   return rmStateOf(b) !== 'none'
 }
 
-function rmStateSummary(b, { surface = 'card' } = {}) {
-  const rm = b?.remarkable || {}
-  const st = rmStateOf(b)
-  const syncedAgo = fmtSyncedAgo(rm.last_synced_at)
-  if (st === 'preparing') {
-    return {
-      state: st,
-      tone: 'working',
-      busy: true,
-      text: surface === 'tile' ? 'Preparing…' : 'Preparing for your reMarkable…',
+const RM_SHORT = { paper_pro: 'Paper Pro', move: 'Move', rm2: 'reMarkable 2' }
+const RM_BUSY = ['preparing', 'sending', 'removing']
+
+/** The owner's tablets, plus any other tablet still holding this book. */
+function rmTabletsFor(b) {
+  const st = state.remarkableStatus || {}
+  const mine = Array.isArray(st.devices) && st.devices.length
+    ? st.devices.map((d) => ({ id: d.id, short: d.short_name || RM_SHORT[d.id] || 'reMarkable' }))
+    : [{ id: st.device_model || 'paper_pro', short: RM_SHORT[st.device_model] || 'reMarkable' }]
+  const copies = b?.remarkable?.copies || {}
+  for (const id of Object.keys(copies)) {
+    if (!mine.some((d) => d.id === id) && rmStateOf({ remarkable: copies[id] }) !== 'none') {
+      mine.push({ id, short: RM_SHORT[id] || 'reMarkable' })
     }
   }
-  if (st === 'sending') {
-    return {
-      state: st,
-      tone: 'working',
-      busy: true,
-      text: surface === 'tile' ? 'Sending…' : 'Sending to your reMarkable…',
-    }
+  return mine.map((d) => {
+    const copy = copies[d.id] || {}
+    return { ...d, copy, st: rmStateOf({ remarkable: copy }), many: mine.length > 1, label: mine.length > 1 ? d.short : 'reMarkable' }
+  })
+}
+
+function rmErrorText(copy) {
+  return copy.error || "Couldn't prepare this book"
+}
+
+/** What to say about a book's copies on a card or a cover: one line per thing worth saying. */
+function rmStateLines(b, { surface = 'card' } = {}) {
+  const tablets = rmTabletsFor(b)
+  const tile = surface === 'tile'
+  const lines = []
+  for (const t of tablets) {
+    const to = t.many ? t.short : 'your reMarkable'
+    if (t.st === 'preparing') lines.push({ state: t.st, tone: 'working', busy: true, text: tile ? 'Preparing…' : `Preparing for ${to}…` })
+    if (t.st === 'sending') lines.push({ state: t.st, tone: 'working', busy: true, text: tile ? 'Sending…' : `Sending to ${to}…` })
+    if (t.st === 'removing') lines.push({ state: t.st, tone: 'working', busy: true, text: tile ? 'Removing…' : `Removing from ${to}…` })
   }
-  if (st === 'removing') {
-    return {
-      state: st,
-      tone: 'working',
-      busy: true,
-      text: surface === 'tile' ? 'Removing…' : 'Removing from your reMarkable…',
-    }
-  }
-  if (st === 'in_finished') {
-    return {
-      state: st,
-      tone: 'on-device',
-      busy: false,
-      text: surface === 'tile'
-        ? 'In Finished · rM'
-        : (surface === 'sheet' && syncedAgo ? `In Finished on your reMarkable · ${syncedAgo}` : 'In Finished on your reMarkable'),
-    }
-  }
-  if (st === 'synced') {
-    return {
-      state: st,
-      tone: 'on-device',
-      busy: false,
-      text: surface === 'tile'
-        ? 'On reMarkable'
-        : (syncedAgo ? `On your reMarkable · ${syncedAgo}` : 'On your reMarkable'),
-    }
-  }
-  if (st === 'failed') {
-    const plain = rm.error || "Couldn't prepare this book"
-    return {
-      state: st,
+  for (const t of tablets.filter((x) => x.st === 'failed')) {
+    const plain = rmErrorText(t.copy)
+    lines.push({
+      state: 'failed',
       tone: 'failed',
-      busy: false,
-      canRetry: true,
-      text: surface === 'tile' ? (plain.length > 22 ? "Couldn't send" : plain) : plain,
-      detail: rm.error_detail || '',
-    }
+      device: t.id,
+      text: tile ? (plain.length > 22 ? "Couldn't send" : plain) : (t.many ? `${t.short}: ${plain}` : plain),
+    })
   }
-  return {
-    state: 'none',
-    tone: 'none',
-    busy: false,
-    text: state.remarkableStatus?.paired === false ? 'reMarkable isn’t paired yet' : 'Not on your reMarkable',
+  const on = tablets.filter((t) => t.st === 'synced' || t.st === 'in_finished')
+  if (on.length) {
+    const finished = on.every((t) => t.st === 'in_finished')
+    const where = !on[0].many
+      ? (tile ? 'reMarkable' : 'your reMarkable')
+      : (on.length === 2 && tablets.length === 2 ? 'both tablets' : on.map((t) => t.short).join(' and '))
+    const synced = fmtSyncedAgo(on.map((t) => t.copy.last_synced_at || '').sort().pop())
+    lines.push({
+      state: finished ? 'in_finished' : 'synced',
+      tone: 'on-device',
+      text: finished
+        ? (tile ? `Finished · ${on[0].many ? where : 'rM'}` : `In Finished on ${where}`)
+        : (tile || !synced ? `On ${where}` : `On ${where} · ${synced}`),
+    })
   }
+  return lines
+}
+
+/** A tablet's own row in the book sheet. */
+function rmTabletLine(t) {
+  if (t.st === 'preparing') return 'Setting the pages…'
+  if (t.st === 'sending') return 'Sending…'
+  if (t.st === 'removing') return 'Removing…'
+  if (t.st === 'failed') return rmErrorText(t.copy)
+  if (t.st === 'none') {
+    if (state.remarkableStatus?.paired === false) return 'Not paired yet'
+    return t.copy.removed_from_remarkable ? 'Deleted on the tablet' : 'Not sent'
+  }
+  const page = t.copy.fallback_page
+    ? `Pick up at p. ${t.copy.fallback_page}`
+    : (t.copy.tablet_page ? `At p. ${t.copy.tablet_page}` : null)
+  const synced = fmtSyncedAgo(t.copy.last_synced_at)
+  return [t.st === 'in_finished' ? 'In Finished' : page, synced].filter(Boolean).join(' · ') || 'On the tablet'
+}
+
+/** Page numbers differ between tablets, so a mark names its own once a book has been on two. */
+function rmMarkLabel(m) {
+  const seen = new Set(Object.entries(state.book?.remarkable?.copies || {}).filter(([, c]) => c.remarkable_doc_id).map(([id]) => id))
+  for (const x of state.book?.marks || state.marks || []) if (x.source === 'remarkable' && x.device) seen.add(x.device)
+  const short = RM_SHORT[m.device]
+  if (seen.size < 2 || !short) return 'reMarkable'
+  return short.startsWith('reMarkable') ? short : `reMarkable ${short}`
+}
+
+/** Where the owner is: the tablet's page while it is ahead of the last time they listened here. */
+function readingPlace(b) {
+  const rp = b?.remarkable_place
+  if (rp?.progress_pct != null && b.remarkable?.on_remarkable) return { ...rp, onTablet: true }
+  return b?.place || {}
+}
+
+function withTabletState(b, device, patch) {
+  const rm = b.remarkable || {}
+  const copy = { ...(rm.copies?.[device] || {}), error: null, error_stage: null, error_detail: null, ...patch }
+  return { ...b, remarkable: { ...rm, state: patch.state, copies: { ...(rm.copies || {}), [device]: copy } } }
 }
 
 function sanitizeEngineReason(reason, detail) {
@@ -2787,25 +2822,15 @@ async function toggleSheetContents() {
   }
 }
 
-async function sendBookToRemarkable(bookId) {
+async function sendBookToRemarkable(bookId, device) {
   state.cardMenuBookId = null
   const existing = state.books.find((b) => b.id === bookId) || state.bookSheet?.summary
   if (existing) {
-    const optimistic = {
-      ...existing,
-      remarkable: {
-        ...(existing.remarkable || {}),
-        state: 'preparing',
-        error: null,
-        error_stage: null,
-        error_detail: null,
-      },
-    }
-    applyUpdatedBook(optimistic)
+    applyUpdatedBook(withTabletState(existing, device, { state: 'preparing' }))
     render()
   }
   try {
-    const out = await apiJson('POST', `api/books/${encodeURIComponent(bookId)}/remarkable/send`, {})
+    const out = await apiJson('POST', `api/books/${encodeURIComponent(bookId)}/remarkable/send`, { device })
     if (out?.book) applyUpdatedBook(out.book)
     render()
     syncRemarkablePolling()
@@ -2815,29 +2840,20 @@ async function sendBookToRemarkable(bookId) {
   }
 }
 
-async function removeBookFromRemarkable(bookId) {
+async function removeBookFromRemarkable(bookId, device) {
   state.cardMenuBookId = null
   const existing = state.books.find((b) => b.id === bookId) || state.bookSheet?.summary
+  const many = existing ? rmTabletsFor(existing).length > 1 : false
   if (existing) {
-    const optimistic = {
-      ...existing,
-      remarkable: {
-        ...(existing.remarkable || {}),
-        state: 'removing',
-        error: null,
-        error_stage: null,
-        error_detail: null,
-      },
-    }
-    applyUpdatedBook(optimistic)
+    applyUpdatedBook(withTabletState(existing, device, { state: 'removing' }))
     render()
   }
   try {
-    const out = await apiJson('POST', `api/books/${encodeURIComponent(bookId)}/remarkable/remove`, {})
+    const out = await apiJson('POST', `api/books/${encodeURIComponent(bookId)}/remarkable/remove`, { device })
     if (out?.book) applyUpdatedBook(out.book)
     render()
     syncRemarkablePolling()
-    showFlash('Moved Loam’s copy to your reMarkable trash. Your notes stay in Loam.', 4200)
+    showFlash(`Moved ${many ? `the ${RM_SHORT[device]} copy` : 'Loam’s copy'} to your reMarkable trash. Your notes stay in Loam.`, 4200)
   } catch (err) {
     showFlash(err?.message || 'Couldn’t remove this book from reMarkable.', 4200)
     await refreshLibrarySilently()
@@ -3257,7 +3273,7 @@ function renderCoverTile(book, { eager = false, size = 'md', className = '', sho
   const title = bookTitle(book)
   const author = bookAuthor(book)
   const pal = COVER_PALETTES[hashString(title) % COVER_PALETTES.length]
-  const pct = book.status === 'reading' ? Math.round(Number(book.place?.progress_pct || 0)) : 0
+  const pct = book.status === 'reading' ? Math.round(Number(readingPlace(book).progress_pct || 0)) : 0
 
   let imgNode = null
   if (book.has_cover && !failedCovers.has(book.id)) {
@@ -3448,42 +3464,41 @@ function renderLibrary() {
   const rmPaired = state.remarkableStatus?.paired !== false
 
   const renderCardMenu = (b) => {
-    const rmSt = rmStateOf(b)
-    const rmBusy = ['preparing', 'sending', 'removing'].includes(rmSt)
-    const onRm = rmSt === 'synced' || rmSt === 'in_finished'
-    const rmActionLabel = rmBusy
-      ? (rmSt === 'preparing' ? 'Preparing for reMarkable…' : rmSt === 'sending' ? 'Sending to reMarkable…' : 'Removing from reMarkable…')
-      : rmSt === 'failed'
-        ? (b.remarkable?.on_remarkable ? 'Retry reMarkable sync' : 'Retry send to reMarkable')
-        : onRm
-          ? 'Remove from reMarkable'
-          : 'Send to reMarkable'
+    const tabletItem = (t) => {
+      const busy = RM_BUSY.includes(t.st)
+      const on = t.st === 'synced' || t.st === 'in_finished'
+      const text = t.st === 'preparing' ? `Preparing for ${t.label}…`
+        : t.st === 'sending' ? `Sending to ${t.label}…`
+          : t.st === 'removing' ? `Removing from ${t.label}…`
+            : t.st === 'failed' ? (t.copy.on_remarkable ? `Retry ${t.label} sync` : `Retry send to ${t.label}`)
+              : on ? `Remove from ${t.label}` : `Send to ${t.label}`
+      return h('button', {
+        class: `card-menu-item${on ? ' is-rm-remove' : ' is-rm-send'}`,
+        type: 'button',
+        role: 'menuitem',
+        'data-action': on ? 'card-rm-remove' : 'card-rm-send',
+        'data-device': t.id,
+        disabled: busy || (!on && !rmPaired),
+        title: !on && !rmPaired ? 'Pair your reMarkable in Settings › Plugins › reMarkable' : null,
+        onclick: (e) => {
+          e.stopPropagation()
+          if (on) removeBookFromRemarkable(b.id, t.id)
+          else sendBookToRemarkable(b.id, t.id)
+        },
+      },
+        h('span', { class: 'status-opt-left' },
+          h('span', { class: `card-menu-dot ${on ? 'remove' : 'send'}` }),
+          h('span', { text }),
+        ),
+      )
+    }
 
     return h('div', {
       class: 'card-popover',
       role: 'menu',
       onclick: (e) => e.stopPropagation(),
     },
-      rmOn
-        ? h('button', {
-            class: `card-menu-item${onRm ? ' is-rm-remove' : ' is-rm-send'}`,
-            type: 'button',
-            role: 'menuitem',
-            'data-action': onRm ? 'card-rm-remove' : 'card-rm-send',
-            disabled: rmBusy || (!onRm && !rmPaired),
-            title: !onRm && !rmPaired ? 'Pair your reMarkable in Settings › Plugins › reMarkable' : null,
-            onclick: (e) => {
-              e.stopPropagation()
-              if (onRm) removeBookFromRemarkable(b.id)
-              else sendBookToRemarkable(b.id)
-            },
-          },
-            h('span', { class: 'status-opt-left' },
-              h('span', { class: `card-menu-dot ${onRm ? 'remove' : 'send'}` }),
-              h('span', { text: rmActionLabel }),
-            ),
-          )
-        : null,
+      ...(rmOn ? rmTabletsFor(b).map(tabletItem) : []),
       h('button', {
         class: 'card-menu-item',
         type: 'button',
@@ -3521,10 +3536,11 @@ function renderLibrary() {
   }
 
   const renderBookCard = (b, { showStatus = false } = {}) => {
-    const pct = Math.round(Number(b.place?.progress_pct || 0))
-    const chLabel = b.place?.chapter_title
-      ? shortChapterLabel({ title: b.place.chapter_title }, b.place?.chapter_index ?? 0)
-      : (b.place?.chapter_index != null ? `Ch. ${b.place.chapter_index + 1}` : '')
+    const at = readingPlace(b)
+    const pct = Math.round(Number(at.progress_pct || 0))
+    const chLabel = at.chapter_title
+      ? shortChapterLabel({ title: at.chapter_title }, at.chapter_index ?? 0)
+      : (at.chapter_index != null ? `Ch. ${at.chapter_index + 1}` : '')
     const metaLeft = b.status === 'reading'
       ? [chLabel || null, pct > 0 ? `${pct}%` : 'Just started'].filter(Boolean).join(' · ')
       : statusLabelOf(b.status)
@@ -3534,18 +3550,16 @@ function renderLibrary() {
     ].filter(Boolean).join(' · ')
 
     const rm = b.remarkable || {}
-    const rmInfo = rmStateSummary(b, { surface: 'card' })
     const menuOpen = state.cardMenuBookId === b.id
 
     const rmChips = []
     if (showStatus) {
       rmChips.push(h('span', { class: `rm-card-chip status-pill status-${b.status}`, text: statusLabelOf(b.status) }))
     }
-    if (rmOn && rmInfo.state !== 'none') {
-      if (rmInfo.state === 'failed') {
-        rmChips.push(
-          h('span', { class: 'rm-card-chip is-failed', 'data-rm-state': 'failed' },
-            h('span', { text: rmInfo.text }),
+    for (const line of rmOn ? rmStateLines(b) : []) {
+      rmChips.push(line.state === 'failed'
+        ? h('span', { class: 'rm-card-chip is-failed', 'data-rm-state': 'failed' },
+            h('span', { text: line.text }),
             h('span', { class: 'rm-chip-sep', 'aria-hidden': 'true', text: '·' }),
             h('button', {
               class: 'rm-chip-retry',
@@ -3553,25 +3567,21 @@ function renderLibrary() {
               'data-action': 'card-rm-retry',
               onclick: (e) => {
                 e.stopPropagation()
-                sendBookToRemarkable(b.id)
+                sendBookToRemarkable(b.id, line.device)
               },
             }, 'Retry'),
-          ),
-        )
-      } else {
-        rmChips.push(
-          h('span', { class: `rm-card-chip ${rmInfo.tone}`, 'data-rm-state': rmInfo.state },
-            rmInfo.busy ? h('span', { class: 'rm-mini-spinner', 'aria-hidden': 'true' }) : null,
-            h('span', { text: rmInfo.text }),
-          ),
-        )
-      }
+          )
+        : h('span', { class: `rm-card-chip ${line.tone}`, 'data-rm-state': line.state },
+            line.busy ? h('span', { class: 'rm-mini-spinner', 'aria-hidden': 'true' }) : null,
+            h('span', { text: line.text }),
+          ))
     }
     if (rmOn && rm.new_from_remarkable > 0) {
       rmChips.push(h('span', { class: 'rm-card-chip new-marks', text: `${rm.new_from_remarkable} new from reMarkable` }))
     }
-    if (rmOn && rm.fallback_page) {
-      rmChips.push(h('span', { class: 'rm-card-chip fallback-page', text: `Pick up at p. ${rm.fallback_page}` }))
+    for (const t of rmOn ? rmTabletsFor(b) : []) {
+      if (!t.copy.fallback_page || t.st === 'none') continue
+      rmChips.push(h('span', { class: 'rm-card-chip fallback-page', text: `Pick up at p. ${t.copy.fallback_page}${t.many ? ` on ${t.short}` : ''}` }))
     }
 
     return h('article', {
@@ -3649,7 +3659,7 @@ function renderLibrary() {
   }
 
   const renderGridTile = (b, idx) => {
-    const rmInfo = rmOn ? rmStateSummary(b, { surface: 'tile' }) : { state: 'none' }
+    const rmInfo = rmOn ? rmStateLines(b, { surface: 'tile' })[0] : null
     return h('button', {
       class: 'cover-tile',
       type: 'button',
@@ -3664,7 +3674,7 @@ function renderLibrary() {
       }),
       h('div', { class: 'tile-title', text: bookTitle(b) }),
       bookAuthor(b) ? h('div', { class: 'tile-author', text: bookAuthor(b) }) : null,
-      rmOn && rmInfo.state !== 'none'
+      rmInfo
         ? h('div', { class: `tile-rm-line ${rmInfo.tone}`, 'data-rm-state': rmInfo.state, text: rmInfo.text })
         : null,
     )
@@ -3842,7 +3852,7 @@ function renderLibrary() {
                 h('div', { class: 'continue-strip' }, ...rmTabBooks.map((b) => renderBookCard(b, { showStatus: true }))),
               )
             : h('div', { class: 'note-empty' },
-                h('p', { text: q ? 'No reMarkable books match your search.' : 'No books on your reMarkable yet. Open any book and choose Send to reMarkable.' }),
+                h('p', { text: q ? 'No reMarkable books match your search.' : 'No books on your reMarkable yet. Open any book and send it to a tablet.' }),
               ))
         : [
             showContinueBand
@@ -3879,10 +3889,10 @@ function renderBookSheet() {
   const toc = sheet.contents
   const chapters = toc?.chapters || []
   const chapterCount = toc?.chapter_count ?? (typeof b.chapter_count === 'number' ? b.chapter_count : null)
-  const pct = b.status === 'reading' ? Math.round(Number(b.place?.progress_pct || 0)) : 0
+  const pct = b.status === 'reading' ? Math.round(Number(readingPlace(b).progress_pct || 0)) : 0
   const estTotalS = toc?.est_total_s || b.est_total_s || 0
   const estStr = estTotalS ? fmtDurationBrief(estTotalS) : ''
-  const activeChIdx = b.status === 'reading' ? (b.place?.chapter_index ?? -1) : -1
+  const activeChIdx = b.status === 'reading' ? (readingPlace(b).chapter_index ?? -1) : -1
 
   const metaBits = [
     b.format?.toUpperCase(),
@@ -3893,16 +3903,51 @@ function renderBookSheet() {
 
   const notesBadge = (b.mark_count || 0) + (b.spoken_count || 0)
   const rm = b.remarkable || {}
-  const rmInfo = rmStateSummary(b, { surface: 'sheet' })
   const rmPaired = state.remarkableStatus?.paired !== false
-  const onRm = rmInfo.state === 'synced' || rmInfo.state === 'in_finished'
 
-  const rmSubBits = [
-    onRm && rm.fallback_page
-      ? `Pick up at p. ${rm.fallback_page}`
-      : (onRm && rm.tablet_page ? `Tablet at p. ${rm.tablet_page}` : null),
-    rm.new_from_remarkable > 0 ? `${rm.new_from_remarkable} new` : null,
-  ].filter(Boolean)
+  const tabletRow = (t) => {
+    const busy = RM_BUSY.includes(t.st)
+    const on = t.st === 'synced' || t.st === 'in_finished'
+    const tone = busy ? 'working' : on ? 'on-device' : t.st === 'failed' ? 'failed' : 'none'
+    const button = (label, action, kind, fn, disabled = false) => h('button', {
+      class: `btn ${kind} sheet-rm-btn`,
+      type: 'button',
+      disabled,
+      title: disabled ? 'Pair your reMarkable in Settings › Plugins › reMarkable' : null,
+      'aria-label': `${label} ${label === 'Remove' ? 'from' : 'to'} ${t.label}`,
+      'data-action': action,
+      'data-device': t.id,
+      onclick: () => fn(b.id, t.id),
+    }, label)
+    return h('li', { class: 'sheet-rm-row', 'data-device': t.id, 'data-rm-state': t.st },
+      busy
+        ? h('span', { class: 'rm-mini-spinner', 'aria-hidden': 'true' })
+        : h('span', { class: `sheet-rm-dot tone-${tone}`, 'aria-hidden': 'true' }),
+      h('div', { class: 'sheet-rm-status' },
+        h('div', { class: 'sheet-rm-line', text: t.short }),
+        h('div', { class: `sheet-rm-sub tone-${tone}`, role: 'status', text: rmTabletLine(t) }),
+        t.st === 'failed' && t.copy.error_detail && t.copy.error_detail !== rmErrorText(t.copy)
+          ? h('details', { class: 'rm-error-details' },
+              h('summary', { text: 'Details' }),
+              h('pre', { text: t.copy.error_detail }),
+            )
+          : null,
+      ),
+      h('div', { class: 'sheet-rm-actions' },
+        t.st === 'failed' ? button('Retry', 'sheet-rm-retry', 'btn-primary', sendBookToRemarkable) : null,
+        on || (t.st === 'failed' && t.copy.on_remarkable)
+          ? button('Remove', 'sheet-rm-remove', 'btn-secondary', removeBookFromRemarkable)
+          : null,
+        t.st === 'none' ? button('Send', 'sheet-rm-send', 'btn-secondary', sendBookToRemarkable, !rmPaired) : null,
+      ),
+    )
+  }
+  const tablets = state.remarkableAvailable ? rmTabletsFor(b) : []
+  const tabletNote = tablets.length > 1
+    ? `${b.format === 'pdf'
+        ? 'This book is a PDF, so both tablets get the same pages.'
+        : 'Each tablet gets pages set for its own screen, and your place follows you between them.'} Finished files every copy under Finished. Removing keeps your notes.`
+    : 'Marking a book Finished moves its copy to Finished on the tablet. Removing keeps your notes.'
 
   return h('div', {
     class: 'sheet-scrim book-sheet-scrim',
@@ -3988,7 +4033,7 @@ function renderBookSheet() {
             b.status === 'reading' && pct > 0
               ? h('div', { class: 'sheet-progress' },
                   h('div', { class: 'sheet-progress-bar' }, h('i', { style: { width: `${Math.max(3, pct)}%` } })),
-                  h('div', { class: 'sheet-progress-label', text: `${pct}% listened` }),
+                  h('div', { class: 'sheet-progress-label', text: `${pct}% ${readingPlace(b).onTablet ? 'read' : 'listened'}` }),
                 )
               : null,
           ),
@@ -4015,67 +4060,15 @@ function renderBookSheet() {
         ),
 
         state.remarkableAvailable
-          ? h('div', { class: `sheet-rm-box tone-${rmInfo.tone}`, 'data-rm-state': rmInfo.state },
-              h('div', { class: 'sheet-rm-row' },
-                h('div', { class: 'sheet-rm-status' },
-                  h('div', { class: 'sheet-rm-kicker', text: 'reMarkable' }),
-                  h('div', { class: 'sheet-rm-line' },
-                    rmInfo.busy
-                      ? h('span', { class: 'rm-mini-spinner', 'aria-hidden': 'true' })
-                      : h('span', { class: `sheet-rm-dot tone-${rmInfo.tone}`, 'aria-hidden': 'true' }),
-                    h('span', { text: rmInfo.text }),
-                  ),
-                  rmSubBits.length
-                    ? h('div', { class: 'sheet-rm-sub', text: rmSubBits.join(' · ') })
-                    : null,
-                ),
-                h('div', { class: 'sheet-rm-actions' },
-                  rmInfo.busy
-                    ? h('span', { class: 'sheet-rm-busy-tag', text: rmInfo.state === 'removing' ? 'Removing…' : rmInfo.state === 'sending' ? 'Sending…' : 'Preparing…' })
-                    : rmInfo.state === 'failed'
-                      ? [
-                          h('button', {
-                            class: 'btn btn-primary sheet-rm-btn',
-                            type: 'button',
-                            'data-action': 'sheet-rm-retry',
-                            onclick: () => sendBookToRemarkable(b.id),
-                          }, 'Retry'),
-                          rm.on_remarkable
-                            ? h('button', {
-                                class: 'btn btn-secondary sheet-rm-btn',
-                                type: 'button',
-                                'data-action': 'sheet-rm-remove',
-                                onclick: () => removeBookFromRemarkable(b.id),
-                              }, 'Remove')
-                            : null,
-                        ]
-                      : onRm
-                        ? h('button', {
-                            class: 'btn btn-secondary sheet-rm-btn',
-                            type: 'button',
-                            'data-action': 'sheet-rm-remove',
-                            onclick: () => removeBookFromRemarkable(b.id),
-                          }, 'Remove from reMarkable')
-                        : h('button', {
-                            class: 'btn btn-secondary sheet-rm-btn',
-                            type: 'button',
-                            disabled: !rmPaired,
-                            title: !rmPaired ? 'Pair your reMarkable in Settings › Plugins › reMarkable' : null,
-                            'data-action': 'sheet-rm-send',
-                            onclick: () => sendBookToRemarkable(b.id),
-                          }, 'Send to reMarkable'),
-                ),
+          ? h('section', { class: 'sheet-rm-box', 'aria-label': 'reMarkable' },
+              h('div', { class: 'sheet-rm-head' },
+                h('div', { class: 'sheet-rm-kicker', text: 'reMarkable' }),
+                rm.new_from_remarkable > 0
+                  ? h('span', { class: 'sheet-rm-new', text: `${rm.new_from_remarkable} new ${rm.new_from_remarkable === 1 ? 'mark' : 'marks'}` })
+                  : null,
               ),
-              rmInfo.state === 'failed' && rmInfo.detail
-                ? h('details', { class: 'rm-error-details' },
-                    h('summary', { text: 'Details' }),
-                    h('pre', { text: rmInfo.detail }),
-                  )
-                : null,
-              h('p', {
-                class: 'sheet-rm-note',
-                text: 'Want to read and Reading don’t change your tablet. Finished moves its copy to Loam/Finished; removing moves Loam’s copy to trash and keeps your notes.',
-              }),
+              h('ul', { class: 'sheet-rm-tablets' }, ...tablets.map(tabletRow)),
+              h('p', { class: 'sheet-rm-note', text: tabletNote }),
             )
           : null,
 
@@ -4562,7 +4555,7 @@ function renderListen() {
             h('span', { class: 'rm-resume-dot', 'aria-hidden': 'true' }),
             h('span', { text: 'reMarkable' }),
           ),
-          h('div', { class: 'rm-resume-title', text: `You read to p. ${b.remarkable_place.page} on reMarkable` }),
+          h('div', { class: 'rm-resume-title', text: `You read to p. ${b.remarkable_place.page} on ${rmTabletsFor(b).length > 1 && RM_SHORT[b.remarkable_place.device] ? `your ${RM_SHORT[b.remarkable_place.device]}` : 'reMarkable'}` }),
           b.remarkable_place.first_line
             ? h('p', { class: 'rm-resume-quote', text: `“${b.remarkable_place.first_line}”` })
             : null,
@@ -5154,7 +5147,7 @@ function renderBookNoteView() {
   const data = state.noteData
   const marks = data?.marks || state.marks || []
   const generalNotes = data?.general_notes || []
-  const pct = b.status === 'reading' ? Math.round(Number(b.place?.progress_pct || 0)) : 0
+  const pct = b.status === 'reading' ? Math.round(Number(readingPlace(b).progress_pct || 0)) : 0
 
   const markCount = marks.filter((m) => m.kind !== 'spoken').length
   const spokenCount = marks.filter((m) => m.kind === 'spoken' || (m.kind === 'mark' && Boolean(m.spoken_text))).length
@@ -5207,7 +5200,7 @@ function renderBookNoteView() {
     const inkUrl = inkImageUrl(m.ink_image)
     const isEditing = state.editingMarkId === m.id
     const tagParts = [
-      isRm ? 'reMarkable' : (m.source || 'phone'),
+      isRm ? rmMarkLabel(m) : (m.source || 'phone'),
       m.kind === 'inserted_page' && m.page != null
         ? `inserted page after p. ${m.page}`
         : (m.page != null ? `p. ${m.page}` : null),
@@ -5444,7 +5437,7 @@ function renderMarginModal() {
   const inkUrl = inkImageUrl(mark.ink_image)
   const title = mark.kind === 'inserted_page'
     ? `Inserted page after p. ${mark.page || '?'}`
-    : `Margin note · reMarkable · p. ${mark.page || '?'}`
+    : `Margin note · ${rmMarkLabel(mark)} · p. ${mark.page || '?'}`
   return h('div', {
     class: 'modal-scrim',
     onclick: (e) => { if (e.target === e.currentTarget) { state.marginModal = null; render() } },

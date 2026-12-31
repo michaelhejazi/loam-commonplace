@@ -34,6 +34,7 @@ _STATUS_KEYS = (
     "last_sync_at",
     "fallback_place_mode",
     "device_model",
+    "devices",
 )
 _BOOK_META_KEYS = (
     "on_remarkable",
@@ -505,30 +506,46 @@ class RemarkableClient:
     def _merge_doc(self, book_id: str, book_rec: dict[str, Any], doc: dict[str, Any]) -> tuple[bool, int]:
         changed = False
         new_marks = 0
-        cur_rm = dict(book_rec.get("remarkable") or {})
+        device = str(doc.get("device_model") or "") or self.store.default_remarkable_device()
+        copies = self.store.remarkable_copies(book_id)
+        cur_rm = dict(copies.get(device) or {})
         on_dev = bool(doc.get("on_device")) and not bool(doc.get("removed_on_device"))
 
         # Finished state pushed from tablet (tag `finished` or moved into `Loam/Finished`)
         if doc.get("marked_finished") and book_rec.get("status") != "finished":
             self.store.set_status(book_id, "finished")
             changed = True
+            others = [d for d, c in copies.items() if d != device and c.get("on_remarkable") and not c.get("in_finished")]
+            if others:
+                self.move_finished_async(book_id, devices=others)
+
+        book_rec = self.store.get_book_record(book_id) or book_rec
+        # Another tablet's page is not this copy's to clear, and an older one never replaces it
+        held = book_rec.get("remarkable_place")
+        held_device = str((held or {}).get("device") or device)
 
         # Tablet reading place: validate freshness, on-device state, and dismissal
         remote_place = doc.get("place")
         if isinstance(remote_place, dict) and remote_place.get("para_id") and remote_place.get("page") is not None:
-            if on_dev and self._should_accept_remote_place(book_rec, remote_place):
+            older = bool(
+                held and held_device != device
+                and not is_ts_strictly_newer(remote_place.get("at"), held.get("at"))
+            )
+            if older:
+                pass
+            elif on_dev and self._should_accept_remote_place(book_rec, remote_place):
                 cur_place = book_rec.get("remarkable_place") or {}
                 if (
                     cur_place.get("page") != remote_place.get("page")
                     or cur_place.get("para_id") != remote_place.get("para_id")
                     or cur_place.get("at") != remote_place.get("at")
                 ):
-                    self.store.update_remarkable_place(book_id, remote_place)
+                    self.store.update_remarkable_place(book_id, {**remote_place, "device": device})
                     changed = True
-            elif book_rec.get("remarkable_place") is not None:
+            elif held is not None and held_device == device:
                 self.store.update_remarkable_place(book_id, None)
                 changed = True
-        else:
+        elif held_device == device:
             cur_place = book_rec.get("remarkable_place")
             if cur_place is not None:
                 # Preserve valid pre-v2 migrated tablet places only when the book is still
@@ -549,7 +566,9 @@ class RemarkableClient:
 
         # Annotations (highlights, margin handwriting, inserted pages, page tags)
         remote_ann_rev = int(doc.get("annotations_revision") or 0)
-        local_ann_rev = int(cur_rm.get("annotations_revision") or 0)
+        # A fresh copy counts its marks from the start again
+        same_doc = cur_rm.get("remarkable_doc_id") in (None, doc.get("doc_id"))
+        local_ann_rev = int(cur_rm.get("annotations_revision") or 0) if same_doc else 0
         anns = doc.get("annotations")
         if isinstance(anns, list) and remote_ann_rev > local_ann_rev and anns:
             bmap = self.store.get_book_map(book_id)
@@ -612,6 +631,8 @@ class RemarkableClient:
                         page_tags=ann.get("page_tags"),
                         external_id=ext_id,
                         highlight_color=ann.get("highlight_color"),
+                        device=device,
+                        joined_ids=[str(i) for i in (ann.get("joined_ids") or []) if i],
                     )
                     if res.get("created"):
                         new_marks += 1
@@ -653,7 +674,7 @@ class RemarkableClient:
             "error_stage": doc.get("error_stage"),
             "error_detail": doc.get("error_detail"),
         }
-        if remote_ann_rev > local_ann_rev:
+        if remote_ann_rev > local_ann_rev or not same_doc:
             desired["annotations_revision"] = remote_ann_rev
 
         # Avoid churn on state_updated_at / last_synced_at alone for already-synced unchanged books
@@ -675,14 +696,14 @@ class RemarkableClient:
         if has_meta_diff or new_marks > 0:
             if new_marks > 0:
                 desired["new_from_remarkable_delta"] = new_marks
-            self.store.update_book_remarkable_meta(book_id, desired)
+            self.store.update_book_remarkable_meta(book_id, desired, device=device)
             changed = True
 
         return changed, new_marks
 
     # -------- Outgoing actions: Send, Remove, Place, Finished move --------
 
-    def start_send_book(self, book_id: str, *, wait: bool = False) -> tuple[int, dict[str, Any]]:
+    def start_send_book(self, book_id: str, *, wait: bool = False, device: str | None = None) -> tuple[int, dict[str, Any]]:
         base = self.discover()
         if not base:
             return 503, {"ok": False, "error": "reMarkable plugin isn't running."}
@@ -696,6 +717,11 @@ class RemarkableClient:
                 "error": "reMarkable is not paired yet. Pair it in Settings › Plugins › reMarkable.",
                 "kind": "not_paired",
             }
+
+        offered = [str(d.get("id")) for d in (st_body.get("devices") or []) if isinstance(d, dict) and d.get("id")]
+        if device and offered and device not in offered:
+            return 400, {"ok": False, "error": "That tablet isn't one of yours. Choose your tablets in Settings › Plugins › reMarkable."}
+        dev = device or (offered[0] if offered else str(st_body.get("device_model") or "")) or self.store.default_remarkable_device()
 
         summary = self.store.get_book_summary(book_id)
         if not summary:
@@ -712,7 +738,7 @@ class RemarkableClient:
             "error": None,
             "error_stage": None,
             "error_detail": None,
-        })
+        }, device=dev)
 
         def _dispatch() -> tuple[int, dict[str, Any]]:
             try:
@@ -733,6 +759,11 @@ class RemarkableClient:
                     "anchor_map": slim_anchor_map(bmap),
                     "sync": bool(wait),
                 }
+                if offered:
+                    payload["device"] = dev
+                place = book_rec.get("place")
+                if summary.get("status") == "reading" and isinstance(place, dict) and place.get("para_id"):
+                    payload["place"] = {"para_id": place["para_id"], "updated_at": place.get("updated_at")}
                 if self._callback_url:
                     payload["callback_url"] = self._callback_url
                 code, out = self.call("POST", "/documents/send", payload, timeout=300 if wait else 45, base_override=base)
@@ -746,7 +777,7 @@ class RemarkableClient:
                         "error": err_msg,
                         "error_detail": str(out.get("error") or err_msg)[:1200],
                         "state_updated_at": _utc_now(),
-                    })
+                    }, device=dev)
                     return code, out
                 if wait and isinstance(out.get("document"), dict):
                     rec_now = self.store.get_book_record(book_id)
@@ -760,7 +791,7 @@ class RemarkableClient:
                     "error": "Couldn't prepare this book.",
                     "error_detail": str(exc)[:1200],
                     "state_updated_at": _utc_now(),
-                })
+                }, device=dev)
                 return 500, {"ok": False, "error": str(exc)}
 
         if wait:
@@ -769,29 +800,25 @@ class RemarkableClient:
         threading.Thread(target=_dispatch, daemon=True).start()
         return 200, {"ok": True, "state": "preparing"}
 
-    def remove_book(self, book_id: str) -> tuple[int, dict[str, Any]]:
+    def remove_book(self, book_id: str, *, device: str | None = None) -> tuple[int, dict[str, Any]]:
+        """Take the book off one tablet, or off all of them without `device`."""
+        copies = self.store.remarkable_copies(book_id)
+        body: dict[str, Any] = {"consumer": CONSUMER_ID}
+        if device:
+            body["device"] = device
         code, out = self.call(
             "POST",
             f"/documents/{quote(book_id, safe='')}/remove",
-            {"consumer": CONSUMER_ID},
+            body,
             timeout=35,
         )
         if code >= 400:
             return code, out
-        self.store.update_book_remarkable_meta(book_id, {
-            "on_remarkable": False,
-            "remarkable_doc_id": None,
-            "state": "none",
-            "in_finished": False,
-            "removed_from_remarkable": False,
-            "fallback_page": None,
-            "tablet_page": None,
-            "state_updated_at": _utc_now(),
-            "error": None,
-            "error_stage": None,
-            "error_detail": None,
-        })
-        self.store.update_remarkable_place(book_id, None, clear_dismiss=True)
+        for dev in ([device] if device else list(copies) or [self.store.default_remarkable_device()]):
+            self.store.drop_remarkable_copy(book_id, dev)
+        held = (self.store.get_book_record(book_id) or {}).get("remarkable_place") or {}
+        if not device or not held.get("device") or held.get("device") == device:
+            self.store.update_remarkable_place(book_id, None, clear_dismiss=True)
         return 200, out
 
     def push_place_async(self, book_id: str, place: dict[str, Any] | None) -> None:
@@ -815,29 +842,33 @@ class RemarkableClient:
                     base_override=base,
                 )
                 if code < 400 and out.get("ok"):
-                    rec = self.store.get_book_record(book_id) or {}
-                    cur_rm = rec.get("remarkable") or {}
-                    patch: dict[str, Any] = {}
-                    if not out.get("skipped"):
-                        fb = out.get("fallback_page")
-                        if cur_rm.get("fallback_page") != fb:
-                            patch["fallback_page"] = fb
-                        if out.get("mode") == "write":
-                            tp = out.get("tablet_page") if out.get("tablet_page") is not None else out.get("page")
-                            if tp is not None and cur_rm.get("tablet_page") != tp:
-                                patch["tablet_page"] = tp
-                    elif out.get("reason") == "same_page" and out.get("page") is not None:
-                        if not cur_rm.get("fallback_page") and cur_rm.get("tablet_page") != out.get("page"):
-                            patch["tablet_page"] = out.get("page")
-                    if patch:
-                        self.store.update_book_remarkable_meta(book_id, patch)
+                    copies = self.store.remarkable_copies(book_id)
+                    for res in out.get("copies") or [out]:
+                        dev = str(res.get("device") or "") or self.store.default_remarkable_device()
+                        if dev not in copies or res.get("ok") is False:
+                            continue
+                        cur_rm = copies[dev]
+                        patch: dict[str, Any] = {}
+                        if not res.get("skipped"):
+                            fb = res.get("fallback_page")
+                            if cur_rm.get("fallback_page") != fb:
+                                patch["fallback_page"] = fb
+                            if res.get("mode") == "write":
+                                tp = res.get("tablet_page") if res.get("tablet_page") is not None else res.get("page")
+                                if tp is not None and cur_rm.get("tablet_page") != tp:
+                                    patch["tablet_page"] = tp
+                        elif res.get("reason") == "same_page" and res.get("page") is not None:
+                            if not cur_rm.get("fallback_page") and cur_rm.get("tablet_page") != res.get("page"):
+                                patch["tablet_page"] = res.get("page")
+                        if patch:
+                            self.store.update_book_remarkable_meta(book_id, patch, device=dev)
             except Exception:
                 pass
 
         threading.Thread(target=_go, daemon=True).start()
 
-    def move_finished_async(self, book_id: str) -> None:
-        def _go() -> None:
+    def move_finished_async(self, book_id: str, *, devices: list[str] | None = None) -> None:
+        def _go(only: str | None = None) -> None:
             try:
                 base = self.discover(use_cache=True, timeout=1.5)
                 if not base:
@@ -850,11 +881,14 @@ class RemarkableClient:
                         "folder": "Loam/Finished",
                         "mark_finished": True,
                         "only_if_auto_move_finished": True,
+                        **({"device": only} if only else {}),
                     },
                     timeout=20,
                     base_override=base,
                 )
-                if code < 400 and out.get("ok") and out.get("moved"):
+                for res in (out.get("copies") or [out]) if code < 400 and out.get("ok") else []:
+                    if not res.get("moved"):
+                        continue
                     now = _utc_now()
                     self.store.update_book_remarkable_meta(book_id, {
                         "on_remarkable": True,
@@ -865,8 +899,12 @@ class RemarkableClient:
                         "error": None,
                         "error_stage": None,
                         "error_detail": None,
-                    })
+                    }, device=str(res.get("device") or "") or self.store.default_remarkable_device())
             except Exception:
                 pass
 
-        threading.Thread(target=_go, daemon=True).start()
+        def _run() -> None:
+            for only in devices or [None]:
+                _go(only)
+
+        threading.Thread(target=_run, daemon=True).start()

@@ -1,7 +1,7 @@
 ---
 id: reading
 name: Commonplace
-version: 1.2.2
+version: 1.3.1
 author: Michael Hejazi
 api: 0
 kind: [app]
@@ -92,4 +92,4 @@ Listen to your EPUB and PDF library on walks, mark sentences from your phone or 
 - **Library & notes:** Scans your chosen vault folder without modifying existing `.epub` or `.pdf` files; switching folders rescans without moving, renaming, or deleting anything. Book index, library folder setting, statuses, positions, marks, and cached figure descriptions live in Loam's plugin data folder (`$LOAM_VAULT_DATA_DIR/library.json`); each book's human-readable note is synced beside the book as `<Title> — notes.md`.
 - **Audio & cleanup:** Commonplace keeps its own narration voice setting (default `Aoede`, chosen in the app with live book-passage samples and persisted in `library.json`). Paragraph audio is synthesized on demand with Gemini TTS (or OpenAI fallback), aligned locally on 24 kHz PCM into exact sentence start/end timestamps, encoded to 64 kbps loudnorm MP3 via `ffmpeg`, and swept 48 hours after last play (both in-process and via the 6-hourly `audio-sweep` timer).
 - **PDF & OCR:** Cleans running heads, page numbers, and broken hyphens via PyMuPDF bounding boxes, and runs local `tesseract` OCR on scanned pages when `tesseract` is installed on the host (degrading cleanly without error when absent).
-- **Agents & optional tablet sync:** Exposes lightweight stdlib MCP tools (`reading_list`, `reading_search`, `reading_book`, `reading_read`, `reading_read_note`, `reading_add_note`, `reading_set_status`, `reading_add_book`) on persona and engineer lanes, offers the generic loopback `reading.library` v1 service at `/service`, and acts as an optional client of `remarkable.sync` v2 when the standalone reMarkable plugin is installed (hiding all tablet UI when absent). Caches lightweight table-of-contents metadata in `private/reading/tocs/` so book sheets open immediately.
+- **Agents & optional tablet sync:** Exposes lightweight stdlib MCP tools (`reading_list`, `reading_search`, `reading_book`, `reading_read`, `reading_read_note`, `reading_add_note`, `reading_set_status`, `reading_add_book`) on persona and engineer lanes, offers the generic loopback `reading.library` v1 service at `/service`, and acts as an optional client of `remarkable.sync` v2 when the standalone reMarkable plugin is installed (one row per tablet on each book, or no tablet UI at all when it is absent). Caches lightweight table-of-contents metadata in `private/reading/tocs/` so book sheets open immediately.

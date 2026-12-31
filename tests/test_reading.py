@@ -1157,6 +1157,43 @@ class ReadingPluginTests(unittest.TestCase):
             else:
                 os.environ["REMARKABLE_SERVICE_URL"] = prev_rm_url
 
+    def test_tablet_lines_become_one_mark(self) -> None:
+        bid = stable_book_id(self.epub_path.name)
+        cfg = Config()
+        store = LibraryStore(cfg)
+        bmap = store.get_book_map(bid)
+        para = next(p for p in bmap["paragraphs"] if p["kind"] != "heading" and p.get("sentences"))
+        sent = para["sentences"][0]
+        words = sent["text"].split()
+        half = len(words) // 2
+        line = lambda key, text, **kw: store.add_mark(
+            bid, sent_id=sent["id"], para_id=para["id"], source="remarkable", custom_text=text,
+            external_id=f"rm:doc:hl:pg:{key}", device="move", **kw,
+        )
+        first = line("a", " ".join(words[:half]))["mark"]
+        line("b", " ".join(words[half:]))
+        phone = store.add_mark(bid, sent_id=sent["id"], para_id=para["id"], source="phone")["mark"]
+
+        for _ in range(2):  # and again at the next sync
+            res = line("a", sent["text"], joined_ids=["rm:doc:hl:pg:b"])
+            self.assertFalse(res["created"])
+        marks = store.read_book_note(bid)["marks"]
+        self.assertEqual({m["id"] for m in marks}, {first["id"], phone["id"]})
+        self.assertEqual(next(m for m in marks if m["id"] == first["id"])["text"], sent["text"])
+
+        # A line added above changes which piece comes first: still the same mark
+        line("z", sent["text"], joined_ids=["rm:doc:hl:pg:a", "rm:doc:hl:pg:b"])
+        self.assertEqual({m["id"] for m in store.read_book_note(bid)["marks"]}, {first["id"], phone["id"]})
+
+        # A line the owner wrote on is never dropped
+        line("q", " ".join(words[:2]))
+        noted = line("r", " ".join(words[2:]))["mark"]
+        store.update_mark(bid, noted["id"], spoken_text="Mine")
+        line("q", sent["text"], joined_ids=["rm:doc:hl:pg:r"])
+        kept = {m["id"]: m for m in store.read_book_note(bid)["marks"]}
+        self.assertEqual(kept[noted["id"]]["spoken_text"], "Mine")
+        self.assertEqual(len(kept), 3)
+
     def test_remarkable_sync_v2_pull_merge_dedup_ink_and_version_check(self) -> None:
         """Commonplace requires remarkable.sync >= v2, claims legacy book IDs, merges tablet
         annotations locally (restoring quotes and resolving sent_id even when omitted),
@@ -2093,6 +2130,95 @@ class ReadingPluginTests(unittest.TestCase):
                 else:
                     os.environ[k] = v
             shutil.rmtree(fresh_tmp, ignore_errors=True)
+
+    def test_two_tablets_one_book(self) -> None:
+        """One book on two tablets: a state each, one shared place, and one mark for the same
+        sentence highlighted on both."""
+        from remarkable_client import RemarkableClient
+
+        cfg = Config()
+        store = LibraryStore(cfg)
+        bid = store.list_books()[0]["id"]
+        paras = [p for p in store.get_book_map(bid)["paragraphs"] if p.get("sentences") and p.get("kind") == "body"] or [
+            p for p in store.get_book_map(bid)["paragraphs"] if p.get("sentences")
+        ]
+        p0, p1 = paras[0], paras[1]
+        client = RemarkableClient(store)
+
+        def merge(doc: dict) -> None:
+            client._merge_doc(bid, store.get_book_record(bid), {"external_id": bid, "on_device": True, "state": "synced", **doc})
+
+        def hl(doc_id: str, page: int, p: dict, h: str = "aa") -> dict:
+            s = p["sentences"][0]
+            return {
+                "external_id": f"rm:{doc_id}:hl:pg{page}:{h}", "kind": "highlight", "page": page, "para_id": p["id"],
+                "sent_id": s["id"], "scope": 1, "text": s["text"], "raw_text": s["text"], "candidate_para_ids": [p["id"]],
+            }
+
+        # A record from before tablets had their own becomes the first tablet's copy
+        with store._lock:
+            store._data["books"][bid]["remarkable"] = {
+                "on_remarkable": True, "remarkable_doc_id": "D1", "state": "synced", "device_model": "paper_pro",
+                "tablet_page": 12, "annotations_revision": 0,
+            }
+            store._data["books"][bid]["remarkable_place"] = {"page": 12, "para_id": p1["id"], "at": "2098-01-01T00:00:00Z"}
+        merge({"doc_id": None, "device_model": "move", "on_device": False, "state": "preparing"})
+        self.assertEqual(store.get_book_summary(bid)["remarkable_place"]["device"], "paper_pro")
+        self.assertEqual(store.get_book_summary(bid)["remarkable"]["copies"]["paper_pro"]["tablet_page"], 12)
+
+        store.set_remarkable_status({"devices": [{"id": "paper_pro"}, {"id": "move"}]})
+        pro = {"doc_id": "D1", "device_model": "paper_pro", "tablet_page": 12}
+        move = {"doc_id": "D2", "device_model": "move", "tablet_page": 20}
+        merge({**pro, "annotations_revision": 1, "annotations": [hl("D1", 12, p0)]})
+        note = store.note_path_for(store.get_book_record(bid))
+        self.assertIn("reMarkable · p. 12", note.read_text(encoding="utf-8"))
+        merge({**move, "annotations_revision": 1, "annotations": [hl("D2", 20, p0, "bb"), hl("D2", 21, p1, "cc")]})
+        marks = [m for m in store.get_book_record(bid)["marks"] if m.get("source") == "remarkable"]
+        self.assertEqual([(m["device"], m["page"]) for m in marks], [("paper_pro", 12), ("move", 21)])
+        md = note.read_text(encoding="utf-8")
+        self.assertIn("reMarkable Paper Pro · p. 12", md)
+        self.assertIn("reMarkable Move · p. 21", md)
+        # Seen again, still one
+        merge({**move, "annotations_revision": 2, "annotations": [hl("D2", 20, p0, "bb"), hl("D2", 21, p1, "cc")]})
+        self.assertEqual(len([m for m in store.get_book_record(bid)["marks"] if m.get("source") == "remarkable"]), 2)
+
+        rm = store.get_book_summary(bid)["remarkable"]
+        self.assertEqual((rm["copies"]["paper_pro"]["tablet_page"], rm["copies"]["move"]["tablet_page"]), (12, 20))
+
+        # The Move's page is offered; the Pro having none does not clear it, nor does an older one replace it
+        at = lambda d: f"2099-01-0{d}T00:00:00Z"
+        merge({**move, "place": {"page": 30, "para_id": p1["id"], "at": at(2)}})
+        merge(pro)
+        merge({**pro, "place": {"page": 5, "para_id": p0["id"], "at": at(1)}})
+        place = store.get_book_summary(bid)["remarkable_place"]
+        self.assertEqual((place["page"], place["device"]), (30, "move"))
+        self.assertIsNotNone(place["progress_pct"])
+        self.assertIn("chapter_title", place)
+
+        # One copy failing is said once, and the other stays usable
+        merge({**move, "state": "failed", "error": "Couldn't send"})
+        rm = store.get_book_summary(bid)["remarkable"]
+        self.assertEqual((rm["state"], rm["copies"]["paper_pro"]["state"]), ("failed", "synced"))
+        self.assertTrue(rm["on_remarkable"])
+
+        # Taking it off one tablet leaves the other, and a fresh copy's marks count from the start
+        calls: list[dict] = []
+        client.call = lambda m, rest, body=None, **k: (calls.append(body) or (200, {"ok": True}))  # type: ignore[method-assign]
+        self.assertEqual(client.remove_book(bid, device="move")[0], 200)
+        self.assertEqual(calls[-1]["device"], "move")
+        summary = store.get_book_summary(bid)
+        self.assertEqual((list(summary["remarkable"]["copies"]), summary["remarkable"]["state"]), (["paper_pro"], "synced"))
+        self.assertIsNone(summary["remarkable_place"])
+        merge({"doc_id": "D3", "device_model": "paper_pro", "annotations_revision": 1, "annotations": [hl("D3", 12, p0, "zz"), hl("D3", 14, p1, "yy")]})
+        self.assertEqual(len([m for m in store.get_book_record(bid)["marks"] if m.get("source") == "remarkable"]), 2)
+        self.assertEqual(store.get_book_summary(bid)["remarkable"]["copies"]["paper_pro"]["annotations_revision"], 1)
+
+        # Deleted on the only tablet: the note says so; still on another: it does not
+        merge({**move, "doc_id": "D4"})
+        merge({"doc_id": "D3", "device_model": "paper_pro", "on_device": False, "removed_on_device": True, "state": "none"})
+        self.assertFalse(store.get_book_summary(bid)["remarkable"]["removed_from_remarkable"])
+        merge({**move, "doc_id": "D4", "on_device": False, "removed_on_device": True, "state": "none"})
+        self.assertTrue(store.get_book_summary(bid)["remarkable"]["removed_from_remarkable"])
 
     def test_remarkable_place_lifecycle_dismiss_reconcile_and_tablet_page(self) -> None:
         """update_place & remove_book clear remarkable_place; _merge_doc validates freshness,

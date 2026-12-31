@@ -842,7 +842,9 @@ def create_app(
                     if not bid:
                         return self._send_json(404, {"error": "Book not found."})
                     body = self._read_json()
-                    code, out = rm_client.start_send_book(bid, wait=bool(body.get("wait", False)))
+                    code, out = rm_client.start_send_book(
+                        bid, wait=bool(body.get("wait", False)), device=str(body.get("device") or "") or None
+                    )
                     if code >= 400:
                         return self._send_json(code, {"error": out.get("error") or "Couldn't send this book to reMarkable.", "kind": out.get("kind")})
                     return self._send_json(200, {
@@ -856,7 +858,7 @@ def create_app(
                     bid = lib.resolve_book_id(unquote(m_rm_remove.group(1)))
                     if not bid:
                         return self._send_json(404, {"error": "Book not found."})
-                    code, out = rm_client.remove_book(bid)
+                    code, out = rm_client.remove_book(bid, device=str(self._read_json().get("device") or "") or None)
                     if code >= 400:
                         return self._send_json(code, {"error": out.get("error") or "Couldn't remove this book from reMarkable.", "kind": out.get("kind")})
                     return self._send_json(200, {
